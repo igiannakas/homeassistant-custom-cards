@@ -11427,17 +11427,18 @@ async function registerVacuumMaintenanceCard() {
 registerVacuumMaintenanceCard();
 })();
 
-/* ===== weather-presence-card 1.5.0 ===== */
+/* ===== weather-presence-card 1.6.0 ===== */
 (() => {
 /*
  * Weather & presence card – https://github.com/igiannakas/homeassistant-custom-cards
  *
  * A slim block for the top of a climate section: the weather (condition, your own
- * outdoor sensor and the forecast service's temperature) with two pills on the
+ * outdoor sensor – temperature and, with `humidity`, relative humidity – and the
+ * forecast service's temperature) with two pills on the
  * right – who is home (tap for e.g. the security dashboard) and a link pill (tap
  * for e.g. the climate dashboard). Either pill can be left out, e.g. the link pill
  * on the very dashboard it would link to. Tap the weather for the forecast, your own
- * temperature for its sensor (or long-press anywhere on the weather).
+ * temperature for its sensor (or long-press anywhere on the weather) and your own humidity for its sensor.
  *
  * With `presence.ignored` (Home ETA's "someone home" sensor) a second row shows while Home ETA
  * ignores someone's phone ("Ignoring Vasiliki"), with a Stop ignoring pill that asks first and
@@ -11445,7 +11446,7 @@ registerVacuumMaintenanceCard();
  * See cards/weather-presence-card/README.md for every option.
  */
 
-const WPC_VERSION = "1.5.0";
+const WPC_VERSION = "1.6.0";
 const WPC_TAG = "weather-presence-card";
 const HISTORY_DAYS = 7;
 const HOLD_MS = 500;
@@ -11489,6 +11490,8 @@ const num = (v) => (v === null || v === undefined || v === "" || !isFinite(Numbe
 const fmt = (n, d = 0) => (n === null ? "–" : n.toLocaleString("en-GB", { minimumFractionDigits: d, maximumFractionDigits: d }));
 // 14.23 → "14.2°": the entity's own value, whatever its unit (no hard-coded C).
 const temp = (v) => (num(v) === null ? "–" : `${fmt(num(v), 1)}°`);
+// 91.39 → "91%": a whole percent; "–" for unavailable / unknown / non-numeric, like temp().
+const pct = (v) => (num(v) === null ? "–" : `${fmt(num(v), 0)}%`);
 
 // "45 min", "3 h", "2 d" – a space and short units, like every card.
 function ago(ms) {
@@ -11782,6 +11785,7 @@ class WeatherPresenceCard extends HTMLElement {
           { name: "temperature", selector: { entity: { domain: "sensor", device_class: "temperature" } } },
           { name: "temperature_name", selector: { text: {} } },
         ] },
+        { name: "humidity", selector: { entity: { domain: "sensor", device_class: "humidity" } } },
         { name: "weather_name", selector: { text: {} } },
         { type: "expandable", name: "presence", title: "Presence pill", icon: "mdi:home-account", expanded: true, schema: [
           { name: "entity", selector: { entity: { domain: ["input_boolean", "binary_sensor", "zone", "group", "person"] } } },
@@ -11802,6 +11806,7 @@ class WeatherPresenceCard extends HTMLElement {
           weather: "Weather",
           temperature: "Your outdoor temperature sensor",
           temperature_name: "Its label (default Real)",
+          humidity: "Your outdoor humidity sensor",
           weather_name: "Label for the weather service's temperature (default Forecast)",
           entity: "Someone home (on / home / count above 0)",
           navigation_path: "Tap goes to",
@@ -11813,6 +11818,7 @@ class WeatherPresenceCard extends HTMLElement {
       computeHelper: (s) =>
         ({
           weather: "Tap the weather for the forecast; tap your own temperature (or long-press) for its sensor.",
+          humidity: "Optional. Shown after your temperature, e.g. 91%; tap it for its sensor.",
           ignored: "While Home ETA ignores someone's phone, a row says who, with Stop ignoring (it asks first).",
           hide: "E.g. on the dashboard it links to. Its settings below are kept.",
         })[s.name],
@@ -11981,11 +11987,13 @@ class WeatherPresenceCard extends HTMLElement {
     const c = this._config;
     const np = (this._presenceId() ? 1 : 0) + (link ? 1 : 0);
     // The readings are built once and updated in place, so a focused one keeps its focus.
-    // Your own temperature is a button of its own (its sensor); the forecast belongs to the weather.
+    // Your own temperature and humidity are buttons of their own (their sensors); the forecast belongs to the weather.
     root.innerHTML = `<style>${CSS}</style><ha-card><div class="wrap">
       <div class="wx" role="button" tabindex="0"><div class="shape"><ha-icon></ha-icon></div>
         <div class="txt"><div class="nm"></div><div class="sc">${
           c.temperature ? `<button class="v real" data-e="${esc(c.temperature)}"><ha-icon icon="mdi:thermometer"></ha-icon><span></span></button>` : ""
+        }${
+          c.humidity ? `<button class="v hum" data-e="${esc(c.humidity)}"><ha-icon icon="mdi:water-percent"></ha-icon><span></span></button>` : ""
         }<span class="v fc" data-e="${esc(c.weather)}"><ha-icon icon="mdi:weather-partly-cloudy"></ha-icon><span></span></span></div></div></div>
       <div class="pills"${np ? "" : ` style="display:none"`}>
         ${this._presenceId() ? `<button class="pill pres"><ha-icon></ha-icon><span></span></button>` : ""}
@@ -12066,6 +12074,14 @@ class WeatherPresenceCard extends HTMLElement {
     set(root.querySelector(".nm"), cond);
     const real = root.querySelector(".v.real");
     if (real) set(real.querySelector("span"), `${this._config.temperature_name || "Real"} ${temp(hass.states[this._config.temperature]?.state)}`);
+    const hum = root.querySelector(".v.hum");
+    if (hum) {
+      const h = pct(hass.states[this._config.humidity]?.state);
+      set(hum.querySelector("span"), h);
+      // The icon alone doesn't say what the number is: name it for assistive technology.
+      const label = `Humidity ${h}`;
+      if (hum.getAttribute("aria-label") !== label) hum.setAttribute("aria-label", label);
+    }
     const fc = root.querySelector(".v.fc");
     if (fc.hidden !== !w) {
       fc.hidden = !w;
@@ -12170,7 +12186,7 @@ async function registerWeatherPresenceCard() {
   window.customCards.push({
     type: WPC_TAG,
     name: "Weather & presence",
-    description: "Weather with your own outdoor temperature, plus a presence pill and a link pill.",
+    description: "Weather with your own outdoor temperature and humidity, plus a presence pill and a link pill.",
   });
   console.info(`%c WEATHER-PRESENCE-CARD %c ${WPC_VERSION} `, "background:#009688;color:#fff", "");
 }

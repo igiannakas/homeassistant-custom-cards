@@ -12,6 +12,11 @@
   Tap the weather for the forecast; tap your own temperature (or long-press anywhere
   on the weather) for your sensor. The weather also opens with Enter or Space.
   A long condition wraps onto a second line; it is never cut off.
+  With `humidity`, your own outdoor humidity follows the temperature on the same line, e.g.
+  "Real 14.2° 91%" – a whole percent, with its own tap target (its sensor) and a "Humidity 91%"
+  label for screen readers. Without a `temperature` it simply leads the line. If the sensor is
+  unavailable or not a number it shows "–"; without `humidity` nothing is added. Each reading stays
+  whole: on a narrow phone the one that doesn't fit moves to the next line rather than being cut.
 - **Presence pill**: green "Home" while someone is home (Home Assistant's colour for
   a person at home); grey "Away · 3 h" when not, with how long the house has been
   empty ("45 min", "3 h", "2 d", "7 d+"). That time comes from the history, so a
@@ -53,6 +58,7 @@ type: custom:weather-presence-card
 weather: weather.met_office_earls_court
 temperature: sensor.outdoors_temperature_and_humidity_sensor_temperature
 temperature_name: Real
+humidity: sensor.outdoors_temperature_and_humidity_sensor_humidity
 weather_name: Met Office
 presence:
   entity: input_boolean.home_master
@@ -68,6 +74,7 @@ link:
 |---|---|
 | `weather` | Weather entity (condition and its temperature). |
 | `temperature`, `temperature_name` | Your outdoor sensor and its label (default `Real`). |
+| `humidity` | Optional. Your outdoor humidity sensor (`device_class: humidity`), shown after the temperature as a whole percent (e.g. `91%`); tap it for the sensor. |
 | `weather_name` | Label for the weather service's temperature (default `Forecast`). |
 | `presence.entity` | Someone home: `input_boolean` / `binary_sensor` on, `person` home, or `zone` count above 0. |
 | `presence.navigation_path` | Where tapping the presence pill goes. |

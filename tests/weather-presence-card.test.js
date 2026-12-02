@@ -208,6 +208,65 @@ const cfg = {
   await tick(10);
   assert.strictEqual(c8.shadowRoot.querySelector(".pres span").textContent, "Away · 7 d+");
 
+  // ---- Your own outdoor humidity: its own reading after the temperature, its own tap target. ----
+  assert(form.includes(`"name":"humidity"`) && form.includes(`"device_class":"humidity"`), "humidity sensor in the editor");
+  const hh = (state = "91.39") => {
+    const h = hass();
+    h.states["sensor.hum"] = { entity_id: "sensor.hum", state, attributes: { unit_of_measurement: "%" }, last_changed: restart };
+    return h;
+  };
+  const hcfg = { ...cfg, humidity: "sensor.hum" };
+  const ch = document.createElement("weather-presence-card");
+  document.body.appendChild(ch);
+  ch.setConfig(hcfg);
+  ch.hass = hh();
+  const rh = ch.shadowRoot;
+  eq([...rh.querySelectorAll(".sc .v")].map((v) => v.textContent), ["Real 14.2°", "91%", "Met Office 14.6°"], "humidity after the temperature, rounded to a whole percent");
+  const hum = rh.querySelector(".v.hum");
+  assert.strictEqual(hum.localName, "button", "keyboard reaches it too");
+  assert.strictEqual(hum.querySelector("ha-icon").getAttribute("icon"), "mdi:water-percent");
+  assert.strictEqual(hum.getAttribute("aria-label"), "Humidity 91%");
+  // Tap (on the value or the button) → more-info of the humidity sensor; the weather's own tap is unchanged.
+  const mh = [];
+  ch.addEventListener("hass-more-info", (e) => mh.push(e.detail.entityId));
+  hum.click();
+  hum.querySelector("span").click();
+  rh.querySelector(".v.real").click();
+  rh.querySelector(".wx").click();
+  eq(mh, ["sensor.hum", "sensor.hum", "sensor.out", "weather.mo"], "tap a reading → its own more-info");
+  // Enter / Space on the humidity button is its own, not the weather's.
+  mh.length = 0;
+  hum.dispatchEvent(K("keydown", "Enter"));
+  eq(mh, [], "the weather block ignores keys from the humidity button");
+  // Updates in place when the state changes (same element, so a focused one keeps its focus).
+  ch.hass = hh("45.5");
+  assert.strictEqual(rh.querySelector(".v.hum"), hum);
+  assert.strictEqual(hum.textContent, "46%");
+  assert.strictEqual(hum.getAttribute("aria-label"), "Humidity 46%");
+  // Unavailable / unknown / non-numeric / missing: the same dash the temperature shows.
+  for (const st of ["unavailable", "unknown", "abc", ""]) {
+    ch.hass = hh(st);
+    assert.strictEqual(hum.textContent, "–", `"${st}" → dash`);
+    assert.strictEqual(hum.getAttribute("aria-label"), "Humidity –");
+  }
+  const noEnt = hass();
+  ch.hass = noEnt;
+  assert.strictEqual(hum.textContent, "–", "entity missing → dash");
+  ch.hass = hh("0");
+  assert.strictEqual(hum.textContent, "0%", "zero is a value, not a dash");
+  // Not configured: nothing is rendered for it, and the line is exactly as before.
+  assert(!r.querySelector(".v.hum") && !r.querySelector("[aria-label]"), "no humidity element without the option");
+  assert(!r.innerHTML.includes("water-percent"));
+  // Humidity without a temperature: it leads the line, with no dangling label.
+  const cn = document.createElement("weather-presence-card");
+  cn.setConfig({ weather: "weather.mo", humidity: "sensor.hum" });
+  cn.hass = hh();
+  eq([...cn.shadowRoot.querySelectorAll(".sc .v")].map((v) => v.textContent), ["91%", "Forecast 14.6°"]);
+  assert(!cn.shadowRoot.querySelector(".v.real"));
+  // Design rules: same reading style as the temperature (icon, gap, press), nothing cut.
+  assert(/\.v \{ all: unset;[^}]*white-space: nowrap/.test(css), "readings stay whole");
+  assert(/\.sc \{ display: flex; flex-wrap: wrap;/.test(css), "a reading that doesn't fit wraps to the next line");
+
   // ---- Home ETA ignoring someone's phone: a row with Stop ignoring, which asks first. ----
   assert(form.includes(`"name":"ignored"`), "ignored sensor in the editor");
   const eta = (names, persons = names.map((n) => `person.${n.toLowerCase()}`), state = "on") => ({
