@@ -1,5 +1,5 @@
 // Behaviour test for aircon-card (runs the real card in jsdom). Run: npm test
-// Written from the spec (section 7 test plan); each assertion names its case number.
+// Written from the spec (1.0.0 section 7, 1.1.0 delta section 6); each assertion names its case number.
 const { JSDOM } = require("jsdom");
 const fs = require("fs");
 const path = require("path");
@@ -25,6 +25,8 @@ const COOL_A = "automation.greece_aircon_cooling_automation";
 const T_IN = "sensor.ground_floor_living_room_temperature";
 const H_IN = "sensor.ground_floor_living_room_humidity";
 const T_OUT = "sensor.greece_outdoor_temperature";
+const IR = "remote.greece_remote";
+const TADO = "binary_sensor.su0450124544_connection_state";
 const NOW = Date.parse("2026-12-04T08:56:30Z");
 const LS_KEY = `aircon-card:last-mode:${ENT}`;
 const st = (state, attributes = {}) => ({ entity_id: "", state: String(state), attributes });
@@ -37,6 +39,9 @@ function states(over = {}) {
     [T_IN]: st("23.23", { unit_of_measurement: "°C", device_class: "temperature", friendly_name: "Living room temperature" }),
     [H_IN]: st("37.6", { unit_of_measurement: "%", device_class: "humidity", friendly_name: "Living room humidity" }),
     [T_OUT]: st("12.35", { unit_of_measurement: "°C", device_class: "temperature", friendly_name: "Outdoor temperature" }),
+    [IR]: st("on", { friendly_name: "Greece remote" }),
+    [TADO]: st("on", { friendly_name: "Living room connection state", device_class: "connectivity" }),
+    "input_boolean.auto_dry": st("off", { friendly_name: "Auto dry" }),
   };
   for (const [k, v] of Object.entries(over)) {
     if (v === null) delete s[k];
@@ -53,6 +58,7 @@ let behave = "resolve";
 let rejectWith = {};
 function callService(...args) {
   calls.push(args);
+  if (typeof behave === "function") return behave(args);
   if (behave === "resolve") return Promise.resolve();
   if (behave === "reject") return Promise.reject(rejectWith);
   return new Promise((res, rej) => pend.push({ res, rej }));
@@ -116,12 +122,20 @@ const CFG = {
     { entity: T_OUT, name: "Outside" },
   ],
   automations: [
-    { entity: HEAT_A, name: "Auto heat", mode: "heat", poll_minutes: 1, confirm_on: CONFIRM_ON_H, confirm_off: CONFIRM_OFF },
-    { entity: COOL_A, name: "Auto cool", mode: "cool", poll_minutes: 1, confirm_on: CONFIRM_ON_C, confirm_off: CONFIRM_OFF },
+    { entity: HEAT_A, name: "Auto heat", mode: "heat", confirm_on: CONFIRM_ON_H, confirm_off: CONFIRM_OFF },
+    { entity: COOL_A, name: "Auto cool", mode: "cool", confirm_on: CONFIRM_ON_C, confirm_off: CONFIRM_OFF },
+  ],
+  links: [
+    { entity: IR, name: "IR blaster" },
+    { entity: TADO, name: "Tado" },
   ],
   grid_options: { columns: "full" },
 };
 const clone = (o) => JSON.parse(JSON.stringify(o));
+const LINKS_UP = "IR blaster online · Tado online";
+// Variants of the house config.
+const without = (...keys) => { const c = clone(CFG); keys.forEach((k) => delete c[k]); return c; };
+const exclusive = (over = {}) => ({ ...clone(CFG), automations_exclusive: true, ...over });
 
 function mount(cfg = CFG, over = {}, now = NOW, { keepStore = false } = {}) {
   if (!keepStore) window.localStorage.clear();
@@ -140,6 +154,9 @@ const q = (c, s) => c.shadowRoot.querySelector(s);
 const qa = (c, s) => [...c.shadowRoot.querySelectorAll(s)];
 const nm = (c) => text(q(c, ".nm"));
 const sc = (c) => text(q(c, ".sc"));
+const lk = (c) => text(q(c, ".lk"));
+const badLinks = (c) => qa(c, ".ln.bad").map((b) => b.dataset.l);
+const css = (c) => [...c.shadowRoot.querySelectorAll("style")].map((x) => x.textContent).join("\n");
 const lit = (c) => qa(c, ".tile.on").map((b) => b.dataset.k);
 const tab = (c) => qa(c, '.seg [role="tab"]').filter((b) => b.getAttribute("aria-selected") === "true").map((b) => b.dataset.m);
 const shown = (c) => qa(c, ".tiles").filter((p) => !p.hidden).map((p) => p.dataset.m);
@@ -204,19 +221,34 @@ function throwsMsg(fn, want, m) {
   bad((c) => (c.automations[0].entity = "light.living_room"), "automations[0]: use an automation, input_boolean or switch", "automation domain");
   assert.doesNotThrow(() => { const c = clone(CFG); c.automations[0].entity = "input_boolean.x"; c.automations[1].entity = "switch.y"; new Card().setConfig(c); }, "case 1: input_boolean and switch allowed");
   bad((c) => (c.automations[0].mode = "dry"), /^automations\[0\]: mode "dry" is not one of the modes \(heat.*cool\)$/, "unknown automation mode");
-  for (const p of [0, -1, "soon"]) bad((c) => (c.automations[0].poll_minutes = p), "automations[0]: poll_minutes must be a number above 0", `poll_minutes ${JSON.stringify(p)}`);
+  // 1.1.0: poll_minutes is gone; any value is ignored without an error.
+  for (const pm of [1, 0, "soon"]) assert.doesNotThrow(() => { const c = clone(CFG); c.automations[0].poll_minutes = pm; new Card().setConfig(c); }, `case 1: poll_minutes ${JSON.stringify(pm)} ignored`);
+  bad((c) => c.links.push({ entity: "sensor.a" }, { entity: "sensor.b" }, { entity: "sensor.c" }), "At most 4 links", "five links");
+  bad((c) => (c.links = [{ entity: "x" }]), 'links[0]: "x" is not an entity id', "bad link entity id");
+  assert.doesNotThrow(() => { const c = clone(CFG); c.links = [IR, TADO]; new Card().setConfig(c); }, "case 1: a string link is shorthand for { entity }");
 
   // ---- Case 2: config form and stub ----
   const form = JSON.stringify(Card.getConfigForm().schema);
-  for (const k of ["entity", "name", "icon", "off", "modes", "readings", "automations"]) assert(form.includes(`"name":"${k}"`), `case 2: form lists ${k}`);
+  for (const k of ["entity", "name", "icon", "off", "modes", "readings", "links", "automations", "automations_exclusive"]) assert(form.includes(`"name":"${k}"`), `case 2: form lists ${k}`);
+  assert(form.indexOf('"name":"links"') > form.indexOf('"name":"readings"'), "case 2: links after readings");
+  assert(form.indexOf('"name":"automations_exclusive"') > form.indexOf('"name":"automations"'), "case 55: automations_exclusive after automations");
   assert.doesNotThrow(() => new Card().setConfig(Card.getStubConfig()), "case 2: getStubConfig() passes setConfig");
 
   // ---- Cases 3–9: rendering when off ----
   const c = mount();
   assert.strictEqual(nm(c), "Aircon · Off", "case 3: name line");
   assert(shapeCss(c).includes("--grey-color"), "case 3: shape grey: " + shapeCss(c));
-  assert.strictEqual(sc(c), "Auto heat on · checked 08:56", "case 4: status line");
-  assert.strictEqual(q(c, ".sc").innerHTML, '<span class="p">Auto heat on</span>&nbsp;· <span class="p">checked 08:56</span>', "case 4: two .p spans");
+  assert.strictEqual(sc(c), "", "case 4: .sc empty with links");
+  assert.strictEqual(lk(c), LINKS_UP, "case 4: links line");
+  assert(!q(c, ".lk").hidden, "case 4: .lk shown");
+  assert(/^<button[^>]*>IR blaster online<\/button>&nbsp;· <button[^>]*>Tado online<\/button>$/.test(q(c, ".lk").innerHTML), "case 4: two buttons joined by &nbsp;· : " + q(c, ".lk").innerHTML);
+  const lns = [...q(c, ".lk").children];
+  eq(lns.map((b) => [b.tagName, b.classList.contains("p"), b.classList.contains("ln"), b.dataset.l]), [["BUTTON", true, true, "0"], ["BUTTON", true, true, "1"]], "case 4: button.p.ln with data-l 0, 1");
+  assert.strictEqual(q(c, ".lk").getAttribute("role"), "group", "case 4: .lk role=group");
+  assert.strictEqual(q(c, ".lk").getAttribute("aria-label"), "Connections", "case 4: .lk aria-label");
+  eq(badLinks(c), [], "case 4: no .bad");
+  assert(!q(c, ".bad"), "case 4: nothing .bad anywhere");
+  assert(!q(c, ".txt").classList.contains("one"), "case 4: not .one with links");
   assert.strictEqual(q(c, '.seg [data-m="heat"]').getAttribute("aria-selected"), "true", "case 5: Heat tab selected");
   assert.strictEqual(q(c, '.seg [data-m="cool"]').getAttribute("aria-selected"), "false", "case 5: Cool tab not selected");
   assert.strictEqual(q(c, '.tiles[data-m="cool"]').hidden, true, "case 5: cool panel hidden");
@@ -392,65 +424,51 @@ function throwsMsg(fn, want, m) {
   assert.strictEqual(calls.length, 0, "case 20: keys send nothing");
   t.remove();
 
-  // ---- Case 21: status line, every row of the section 2 table ----
-  const autoSt = (state, lt) => st(state, lt === undefined ? {} : { last_triggered: lt });
-  const LT_H = "2026-12-04T08:56:00.396531+00:00";
+  // ---- Case 21 (1.1.0): status line without links – automations, no time part ----
+  const NL = without("links");
   const rows = [
-    ["heat on, cool off", {}, NOW, "Auto heat on · checked 08:56", false],
-    ["heat off, cool on", { [HEAT_A]: "off", [COOL_A]: autoSt("on", "2026-12-04T14:07:00.377831+00:00") }, Date.parse("2026-12-04T14:07:30Z"), "Auto cool on · checked 14:07", false],
-    ["both on", { [COOL_A]: autoSt("on", "2026-12-04T08:56:20.000000+00:00") }, NOW, "Auto heat on · Auto cool on · checked 08:56", false],
-    ["both off", { [HEAT_A]: "off" }, NOW, "Manual control", false],
-    ["heat stalled 40 min", {}, NOW + 40 * 60000, "Auto heat on · last checked 08:56", true],
-    ["heat unavailable", { [HEAT_A]: "unavailable" }, NOW, "Auto heat unavailable", false],
-    ["heat missing", { [HEAT_A]: null }, NOW, "Auto heat unavailable", false],
-    ["heat never ran", { [HEAT_A]: autoSt("on", null) }, NOW, "Auto heat on · not checked yet", false],
-    ["heat never ran (no attribute)", { [HEAT_A]: autoSt("on") }, NOW, "Auto heat on · not checked yet", false],
-    ["2.5 min since check (fresh)", {}, Date.parse("2026-12-04T08:58:30Z"), "Auto heat on · checked 08:56", false],
-    ["3.5 min since check (stale: > max(3×1, 1+2))", {}, Date.parse("2026-12-04T08:59:30Z"), "Auto heat on · last checked 08:56", true],
-    ["both on, cool last checked in July (oldest wins, stale)", { [COOL_A]: "on" }, NOW, null, true],
+    ["heat on, cool off", {}, "Auto heat on"],
+    ["heat off, cool on", { [HEAT_A]: "off", [COOL_A]: "on" }, "Auto cool on"],
+    ["both on", { [COOL_A]: "on" }, "Auto heat on · Auto cool on"],
+    ["both off", { [HEAT_A]: "off" }, "Manual control"],
+    ["heat unavailable", { [HEAT_A]: "unavailable" }, "Auto heat unavailable"],
+    ["heat missing", { [HEAT_A]: null }, "Auto heat unavailable"],
+    ["heat on, cool unavailable", { [COOL_A]: "unavailable" }, "Auto heat on · Auto cool unavailable"],
   ];
-  for (const [label, over, now, want, warn] of rows) {
-    const r = mount(CFG, over, now);
-    if (want !== null) assert.strictEqual(sc(r), want, `case 21 ${label}`);
-    else assert(/^Auto heat on · Auto cool on · last checked /.test(sc(r)) && !/08:56/.test(sc(r)), `case 21 ${label}: ${sc(r)}`);
-    assert.strictEqual(q(r, ".sc").classList.contains("warn"), warn, `case 21 ${label}: .warn ${warn}`);
-    r.remove();
+  for (const later of [0, 40 * 60000]) {
+    for (const [label, over, want] of rows) {
+      const r = mount(NL, over, NOW + later);
+      assert.strictEqual(sc(r), want, `case 21 ${label}${later ? " at +40 min" : ""}`);
+      assert(!q(r, ".lk"), `case 21 ${label}: no .lk without links`);
+      assert(!r.shadowRoot.querySelector(".warn"), `case 21 ${label}: no .warn anywhere`);
+      assert(!q(r, ".sc").classList.contains("bad"), `case 21 ${label}: no .bad`);
+      r.remove();
+    }
   }
-  // The clock moves: the same card turns amber once the 30 s render runs past the limit.
-  const amber = mount();
-  assert(!q(amber, ".sc").classList.contains("warn"), "case 21: fresh, no warn");
-  amber._now = () => NOW + 40 * 60000;
-  amber._render();
-  assert.strictEqual(sc(amber), "Auto heat on · last checked 08:56", "case 21: stale after 40 min on the same card");
-  assert(q(amber, ".sc").classList.contains("warn"), "case 21: amber .warn");
-  amber.remove();
-  // Unavailable automation and one that is on: both named, time part from the on one.
-  const mix = mount(CFG, { [COOL_A]: "unavailable" });
-  assert.strictEqual(sc(mix), "Auto heat on · Auto cool unavailable · checked 08:56", "case 21: unavailable part kept in config order");
-  mix.remove();
-  // Without poll_minutes: "last ran".
-  const nopoll = clone(CFG);
-  nopoll.automations.forEach((a) => delete a.poll_minutes);
-  const lr = mount(nopoll);
-  assert.strictEqual(sc(lr), "Auto heat on · last ran 08:56", "case 21: last ran without poll_minutes");
-  assert(!q(lr, ".sc").classList.contains("warn"), "case 21: last ran never amber");
-  lr.remove();
-  // Zone: hass.locale.time_zone "server" → hass.config.time_zone (London, BST in July).
-  const bst = mount(CFG, { [HEAT_A]: autoSt("on", "2026-07-10T13:07:00.377831+00:00") }, Date.parse("2026-07-10T13:07:30Z"));
-  assert.strictEqual(sc(bst), "Auto heat on · checked 14:07", "case 21: server time zone (BST) used");
-  bst.remove();
+  const r21 = mount(NL);
+  assert.strictEqual(q(r21, ".sc").innerHTML, '<span class="p">Auto heat on</span>', "case 21: one .p part");
+  r21._now = () => NOW + 40 * 60000;
+  r21._render();
+  assert.strictEqual(sc(r21), "Auto heat on", "case 21: the same card 40 min later, no time");
+  assert(!/\.sc\.warn/.test(css(r21)), "case 21: the CSS has no .sc.warn");
+  r21.remove();
 
   // ---- Case 22: no automations ----
-  const noAuto = clone(CFG);
-  delete noAuto.automations;
-  const na = mount(noAuto);
+  const na = mount(without("automations", "links"));
   assert.strictEqual(q(na, ".sc").textContent, "", "case 22: .sc empty");
+  assert(!q(na, ".lk"), "case 22: no .lk");
   assert(q(na, ".txt").classList.contains("one"), "case 22: .txt.one");
   assert(!q(na, ".foot"), "case 22: no .foot");
   assert.strictEqual(nm(na), "Aircon · Off", "case 22: header still there");
-  const naCss = [...na.shadowRoot.querySelectorAll("style")].map((x) => x.textContent).join("\n");
-  assert(/\.txt\.one \.nm \{ position: relative; top: 1px; \}/.test(naCss), "case 22: the 1px title nudge in CSS");
+  assert(/\.txt\.one \.nm \{ position: relative; top: 1px; \}/.test(css(na)), "case 22: the 1px title nudge in CSS");
   na.remove();
+  const la = mount(without("automations"));
+  assert.strictEqual(lk(la), LINKS_UP, "case 22: links without automations → links line");
+  assert(!q(la, ".lk").hidden, "case 22: .lk shown");
+  assert(!q(la, ".txt").classList.contains("one"), "case 22: links → not .one");
+  assert(!q(la, ".foot"), "case 22: links without automations → no .foot");
+  assert.strictEqual(sc(la), "", "case 22: .sc empty with links");
+  la.remove();
 
   // ---- Case 23: a tile sends at once ----
   reset();
@@ -564,6 +582,8 @@ function throwsMsg(fn, want, m) {
   assert.strictEqual(nm(p), "Aircon · Heating 23°", "case 27: header shows the target");
   assert(shapeCss(p).includes("--orange-color"), "case 27: target colour");
   assert.strictEqual(sc(p), "Sending…", "case 27: Sending…");
+  assert(q(p, ".lk").hidden, "case 27: .lk hidden while sending");
+  assert(!q(p, ".sc").classList.contains("bad"), "case 27: Sending… never .bad");
   p.hass = hass(); // entity still AC Off while the call is in flight
   assert.strictEqual(nm(p), "Aircon · Heating 23°", "case 27: target held while in flight");
   assert.strictEqual(sc(p), "Sending…", "case 27: still Sending…");
@@ -571,7 +591,9 @@ function throwsMsg(fn, want, m) {
   await flush();
   p.hass = hass({ [ENT]: "23C Heating" });
   assert.strictEqual(nm(p), "Aircon · Heating 23°", "case 27: resolved + matching state");
-  assert.strictEqual(sc(p), "Auto heat on · checked 08:56", "case 27: status back");
+  assert.strictEqual(sc(p), "", "case 27: resolved → .sc empty");
+  assert(!q(p, ".lk").hidden, "case 27: resolved → .lk shown");
+  assert.strictEqual(lk(p), LINKS_UP, "case 27: resolved → links line");
   p.hass = hass(); // a later change (e.g. the automation) shows at once: pending was cleared
   assert.strictEqual(nm(p), "Aircon · Off", "case 27: pending cleared on match");
   eq(lit(p), ["off", "off"], "case 27: Off lit again");
@@ -593,7 +615,9 @@ function throwsMsg(fn, want, m) {
   await flush();
   assert.strictEqual(nm(p), "Aircon · Off", "case 27: reject reverts at once");
   eq(lit(p), ["off", "off"], "case 27: reject → Off lit");
-  assert.strictEqual(sc(p), "Auto heat on · checked 08:56", "case 27: reject → status back");
+  assert.strictEqual(sc(p), "", "case 27: reject → .sc empty");
+  assert(!q(p, ".lk").hidden, "case 27: reject → .lk shown");
+  assert.strictEqual(lk(p), LINKS_UP, "case 27: reject → links line");
   eq(notes(p), ["Couldn't set the aircon to Heating 23°."], "case 27: default failure message, once");
   // Reject with a message.
   p.ev.length = 0;
@@ -655,6 +679,10 @@ function throwsMsg(fn, want, m) {
   eq(m.ev, [["more-info", T_IN], ["more-info", H_IN], ["more-info", T_OUT], ["more-info", ENT]], "case 28: readings in order, then the header");
   assert.strictEqual(calls.length, 0, "case 28: no service calls");
   assert.strictEqual(q(m, ".open").tagName, "BUTTON", "case 28: header is a button");
+  assert.strictEqual(q(m, ".open").children.length, 0, "case 28: .open is an empty overlay");
+  assert.strictEqual(qa(m, "button button").length, 0, "case 28: no button inside a button");
+  assert.strictEqual(q(m, ".open").getAttribute("aria-label"), "Aircon details", "case 28: .open aria-label");
+  assert(q(m, ".head > .open") && q(m, ".head > .shape") && q(m, ".head > .txt"), "case 28: .open, .shape and .txt are siblings in .head");
   m.remove();
 
   // ---- Case 29: automation pills ask first ----
@@ -793,14 +821,18 @@ function throwsMsg(fn, want, m) {
 
   // ---- Case 32: stable nodes ----
   const sb = mount();
-  const keep = [tile(sb, "heat:2"), tile(sb, "off", "cool"), qa(sb, ".stats > button")[1], pills(sb)[0], q(sb, ".open"), q(sb, '.seg [data-m="cool"]'), q(sb, '.tiles[data-m="cool"]')];
-  const same = () => [tile(sb, "heat:2"), tile(sb, "off", "cool"), qa(sb, ".stats > button")[1], pills(sb)[0], q(sb, ".open"), q(sb, '.seg [data-m="cool"]'), q(sb, '.tiles[data-m="cool"]')];
+  const keep = [tile(sb, "heat:2"), tile(sb, "off", "cool"), qa(sb, ".stats > button")[1], pills(sb)[0], q(sb, ".open"), q(sb, '.seg [data-m="cool"]'), q(sb, '.tiles[data-m="cool"]'), q(sb, '.ln[data-l="0"]'), q(sb, '.ln[data-l="1"]')];
+  const same = () => [tile(sb, "heat:2"), tile(sb, "off", "cool"), qa(sb, ".stats > button")[1], pills(sb)[0], q(sb, ".open"), q(sb, '.seg [data-m="cool"]'), q(sb, '.tiles[data-m="cool"]'), q(sb, '.ln[data-l="0"]'), q(sb, '.ln[data-l="1"]')];
+  assert(keep.every(Boolean), "case 32: all nodes found");
   sb.hass = sb.hass;
   sb.hass = hass();
   same().forEach((n, i) => assert.strictEqual(n, keep[i], `case 32: node ${i} kept on the same hass`));
-  sb.hass = hass({ [ENT]: "26C Cooling", [HEAT_A]: "off", [COOL_A]: "on", [T_IN]: "24.1" });
+  sb.hass = hass({ [ENT]: "26C Cooling", [HEAT_A]: "off", [COOL_A]: "on", [T_IN]: "24.1", [IR]: "unavailable" });
   same().forEach((n, i) => assert.strictEqual(n, keep[i], `case 32: node ${i} kept on a changed hass`));
   assert.strictEqual(nm(sb), "Aircon · Cooling 26°", "case 32: changed hass rendered");
+  assert.strictEqual(lk(sb), "IR blaster offline · Tado online", "case 32: link change rendered in place");
+  sb.hass = hass({ [TADO]: null });
+  same().forEach((n, i) => assert.strictEqual(n, keep[i], `case 32: node ${i} kept across a link going missing`));
   sb.remove();
 
   // ---- Case 33: options ----
@@ -853,6 +885,286 @@ function throwsMsg(fn, want, m) {
   eq(lit(o8), ["heat:4"], "case 33: stateless tile unlit after the call fails");
   o8.remove();
   reset();
+
+  // ======== 1.1.0: connections (cases 35–43) ========
+  // ---- Case 35: IR unavailable ----
+  let k = mount(CFG, { [IR]: "unavailable" });
+  assert.strictEqual(lk(k), "IR blaster offline · Tado online", "case 35: line");
+  eq(badLinks(k), ["0"], "case 35: only the first link .bad");
+  assert.strictEqual(nm(k), "Aircon · Off", "case 35: header unchanged");
+  assert(shapeCss(k).includes("--grey-color"), "case 35: shape still grey");
+  assert.strictEqual(sc(k), "", "case 35: .sc empty");
+  k.remove();
+  // ---- Case 36: which states count as offline ----
+  for (const v of ["off", "not_home", "disconnected", "offline", "OFF"]) {
+    k = mount(CFG, { [IR]: v });
+    assert.strictEqual(lk(k), "IR blaster offline · Tado online", `case 36: "${v}" → offline`);
+    eq(badLinks(k), ["0"], `case 36: "${v}" → .bad`);
+    k.remove();
+  }
+  for (const v of ["home", "connected", "21.85"]) {
+    k = mount(CFG, { [IR]: v });
+    assert.strictEqual(lk(k), LINKS_UP, `case 36: "${v}" → online`);
+    eq(badLinks(k), [], `case 36: "${v}" → no .bad`);
+    k.remove();
+  }
+  // ---- Case 37: both down ----
+  k = mount(CFG, { [IR]: "unavailable", [TADO]: "off" });
+  assert.strictEqual(lk(k), "IR blaster offline · Tado offline", "case 37: line");
+  eq(badLinks(k), ["0", "1"], "case 37: two .bad");
+  k.remove();
+  // ---- Case 38: entity missing ----
+  k = mount(CFG, { [IR]: null });
+  assert.strictEqual(lk(k), "IR blaster not found · Tado online", "case 38: line");
+  eq(badLinks(k), ["0"], "case 38: .bad on the first");
+  k.remove();
+  // ---- Case 39: unknown is not an alarm ----
+  k = mount(CFG, { [TADO]: "unknown" });
+  assert.strictEqual(lk(k), "IR blaster online · Tado status unknown", "case 39: line");
+  eq(badLinks(k), [], "case 39: no .bad");
+  k.remove();
+  // ---- Case 40: default names ----
+  k = mount({ ...clone(CFG), links: [{ entity: IR }, { entity: "binary_sensor.gone_link" }] });
+  assert.strictEqual(lk(k), "Greece remote online · binary_sensor.gone_link not found", "case 40: friendly name, else the id");
+  eq(badLinks(k), ["1"], "case 40: missing → .bad");
+  k.remove();
+  k = mount({ ...clone(CFG), links: [IR] });
+  assert.strictEqual(lk(k), "Greece remote online", "case 40: string shorthand uses the friendly name");
+  k.remove();
+  // ---- Case 41: link taps ----
+  reset();
+  k = mount();
+  qa(k, ".ln").forEach((b) => b.click());
+  await flush();
+  eq(k.ev, [["more-info", IR], ["more-info", TADO]], "case 41: each link opens its more-info, in order");
+  assert.strictEqual(calls.length, 0, "case 41: no service call");
+  k.ev.length = 0;
+  q(k, ".open").click();
+  await flush();
+  eq(k.ev, [["more-info", ENT]], "case 41: .open → the state helper only");
+  k.remove();
+  k = mount(CFG, { [IR]: null });
+  q(k, '.ln[data-l="0"]').click();
+  await flush();
+  eq(k.ev, [["more-info", IR]], "case 41: a missing link still fires more-info");
+  assert.strictEqual(q(k, '.ln[data-l="0"]').getAttribute("aria-label") || q(k, '.ln[data-l="0"]').textContent, "IR blaster not found", "case 41: accessible name is the text");
+  k.remove();
+  // ---- Case 42: controls stay enabled while a link is down ----
+  reset();
+  k = mount(CFG, { [IR]: "unavailable" });
+  assert(qa(k, ".tile").every((b) => !b.disabled && !b.hasAttribute("aria-disabled")), "case 42: no tile or Off disabled");
+  tile(k, "off", "heat").click();
+  await flush();
+  tile(k, "heat:2").click();
+  await flush();
+  assert.strictEqual(calls.length, 2, "case 42: both sent");
+  callIs(calls[0], OFF_CALL, "case 42 Off");
+  callIs(calls[1], ["script", "greece_aircon_heat_23c", {}, undefined, false], "case 42 heat:2");
+  reset();
+  behave = "reject";
+  rejectWith = new Error("Remote offline");
+  k.ev.length = 0;
+  tile(k, "heat:3").click();
+  await flush();
+  eq(notes(k), ["Remote offline"], "case 42: HA's message");
+  reset();
+  k.remove();
+  // ---- Case 43: with links, automations are on the pills only ----
+  k = mount(CFG, { [COOL_A]: "on" });
+  assert(!/Auto/.test(sc(k) + " " + lk(k)), "case 43: no automation on the line: " + sc(k) + " | " + lk(k));
+  eq(pills(k).map((b) => b.querySelector("span").textContent), ["Auto heat on", "Auto cool on"], "case 43: pills");
+  assert(!qa(k, ".pill.clash").length, "case 43: no clash without the option");
+  k.remove();
+
+  // ======== 1.1.0: exclusive automations (cases 44–55) ========
+  const confirmIn = async () => { dialog().shadowRoot.querySelector(".confirm").click(); await flush(); };
+  const dlgText = () => dialog().shadowRoot.querySelector(".text").textContent;
+  const dlgTitle = () => dialog().shadowRoot.querySelector(".title").textContent;
+  // ---- Case 44: turning cool on turns heat off first ----
+  reset();
+  behave = "hold";
+  let x = mount(exclusive());
+  pills(x)[1].click();
+  await flush();
+  assert.strictEqual(dlgTitle(), "Turn on Auto cool", "case 44: title");
+  assert.strictEqual(dlgText(), CONFIRM_ON_C + " Auto heat is switched off.", "case 44: text names the other");
+  assert.strictEqual(dialog().shadowRoot.querySelector(".confirm").textContent.trim(), "Turn on", "case 44: label");
+  assert((dialog().shadowRoot.querySelector(".confirm").getAttribute("style") || "").includes("--teal-color"), "case 44: teal");
+  await confirmIn();
+  assert.strictEqual(calls.length, 1, "case 44: one call while the turn-off is unresolved");
+  callIs(calls[0], ["automation", "turn_off", { entity_id: HEAT_A }, undefined, false], "case 44 turn_off first");
+  eq(pills(x).map((b) => b.querySelector("span").textContent), ["Auto heat on", "Auto cool off"], "case 44: pills not optimistic");
+  pend.shift().res();
+  await flush();
+  assert.strictEqual(calls.length, 2, "case 44: then the turn-on");
+  callIs(calls[1], ["automation", "turn_on", { entity_id: COOL_A }, undefined, false], "case 44 turn_on second");
+  pend.splice(0).forEach((y) => y.res());
+  await flush();
+  assert.strictEqual(calls.length, 2, "case 44: two calls in all");
+  x.remove();
+  // The others are read again after the dialog closes.
+  reset();
+  x = mount(exclusive());
+  pills(x)[1].click();
+  await flush();
+  x.hass = hass({ [HEAT_A]: "off" });
+  await confirmIn();
+  assert.strictEqual(calls.length, 1, "case 44: heat went off while asking → only the turn-on");
+  callIs(calls[0], ["automation", "turn_on", { entity_id: COOL_A }, undefined, false], "case 44 second reading");
+  x.remove();
+  // ---- Case 45: nothing else on ----
+  reset();
+  x = mount(exclusive(), { [HEAT_A]: "off" });
+  pills(x)[0].click();
+  await flush();
+  assert.strictEqual(dlgText(), CONFIRM_ON_H, "case 45: text unchanged");
+  await confirmIn();
+  assert.strictEqual(calls.length, 1, "case 45: one call");
+  callIs(calls[0], ["automation", "turn_on", { entity_id: HEAT_A }, undefined, false], "case 45 turn_on");
+  x.remove();
+  // ---- Case 46: turning off is unchanged ----
+  reset();
+  x = mount(exclusive());
+  pills(x)[0].click();
+  await flush();
+  assert.strictEqual(dlgTitle(), "Turn off Auto heat", "case 46: title");
+  assert.strictEqual(dlgText(), CONFIRM_OFF, "case 46: text");
+  await confirmIn();
+  assert.strictEqual(calls.length, 1, "case 46: one call");
+  callIs(calls[0], ["automation", "turn_off", { entity_id: HEAT_A }, undefined, false], "case 46 turn_off");
+  assert(!calls.some((y) => y[1] === "turn_on"), "case 46: no turn_on");
+  x.remove();
+  // ---- Case 47: the turn-off fails ----
+  for (const [err, want] of [[{}, "Couldn't turn Auto heat off. Auto cool stays off."], [new Error("Boom"), "Boom Auto cool stays off."]]) {
+    reset();
+    behave = "reject";
+    rejectWith = err;
+    x = mount(exclusive());
+    pills(x)[1].click();
+    await flush();
+    await confirmIn();
+    assert.strictEqual(calls.length, 1, `case 47: stops after the failed turn-off (${want})`);
+    callIs(calls[0], ["automation", "turn_off", { entity_id: HEAT_A }, undefined, false], "case 47 turn_off");
+    eq(notes(x), [want], "case 47: toast");
+    x.remove();
+  }
+  // ---- Case 48: the turn-on fails after the turn-off ----
+  reset();
+  behave = (a) => (a[1] === "turn_on" ? Promise.reject({}) : Promise.resolve());
+  x = mount(exclusive());
+  pills(x)[1].click();
+  await flush();
+  await confirmIn();
+  await flush();
+  assert.strictEqual(calls.length, 2, "case 48: two calls");
+  callIs(calls[0], ["automation", "turn_off", { entity_id: HEAT_A }, undefined, false], "case 48 turn_off");
+  callIs(calls[1], ["automation", "turn_on", { entity_id: COOL_A }, undefined, false], "case 48 turn_on");
+  eq(notes(x), ["Couldn't turn Auto cool on. Auto heat is now off."], "case 48: toast");
+  x.remove();
+  // ---- Case 49: option absent ----
+  reset();
+  x = mount(CFG);
+  pills(x)[1].click();
+  await flush();
+  assert.strictEqual(dlgText(), CONFIRM_ON_C, "case 49: text unchanged");
+  await confirmIn();
+  assert.strictEqual(calls.length, 1, "case 49: one call");
+  callIs(calls[0], ["automation", "turn_on", { entity_id: COOL_A }, undefined, false], "case 49 turn_on only");
+  x.remove();
+  // ---- Case 50: default confirm_on plus the sentence ----
+  reset();
+  const c50 = exclusive();
+  c50.automations.forEach((y) => delete y.confirm_on);
+  x = mount(c50);
+  pills(x)[1].click();
+  await flush();
+  assert.strictEqual(dlgText(), "Auto cool runs again. Auto heat is switched off.", "case 50: text");
+  dialog().shadowRoot.querySelector(".dismiss").click();
+  await flush();
+  assert.strictEqual(calls.length, 0, "case 50: cancelled");
+  x.remove();
+  // ---- Case 51: three automations ----
+  const three = exclusive();
+  three.automations.push({ entity: "input_boolean.auto_dry", name: "Auto dry" });
+  reset();
+  x = mount(three, { [HEAT_A]: "off", [COOL_A]: "on", "input_boolean.auto_dry": "on" });
+  pills(x)[0].click();
+  await flush();
+  assert(dlgText().endsWith(" Auto cool and Auto dry are switched off."), "case 51: text: " + dlgText());
+  assert.strictEqual(dlgText(), CONFIRM_ON_H + " Auto cool and Auto dry are switched off.", "case 51: full text");
+  await confirmIn();
+  await flush();
+  assert.strictEqual(calls.length, 3, "case 51: three calls");
+  callIs(calls[0], ["automation", "turn_off", { entity_id: COOL_A }, undefined, false], "case 51 off cool");
+  callIs(calls[1], ["input_boolean", "turn_off", { entity_id: "input_boolean.auto_dry" }, undefined, false], "case 51 off dry");
+  callIs(calls[2], ["automation", "turn_on", { entity_id: HEAT_A }, undefined, false], "case 51 on heat");
+  x.remove();
+  reset();
+  x = mount(three, { [HEAT_A]: "off", [COOL_A]: "on", "input_boolean.auto_dry": "unavailable" });
+  pills(x)[0].click();
+  await flush();
+  assert.strictEqual(dlgText(), CONFIRM_ON_H + " Auto cool is switched off.", "case 51: unavailable other not named");
+  await confirmIn();
+  await flush();
+  assert.strictEqual(calls.length, 2, "case 51: unavailable other not called");
+  callIs(calls[0], ["automation", "turn_off", { entity_id: COOL_A }, undefined, false], "case 51 off cool only");
+  callIs(calls[1], ["automation", "turn_on", { entity_id: HEAT_A }, undefined, false], "case 51 on heat after");
+  x.remove();
+  // ---- Case 52: clash with links ----
+  x = mount(exclusive(), { [COOL_A]: "on" });
+  assert.strictEqual(sc(x), "Auto heat and Auto cool both on", "case 52: clash text");
+  assert(q(x, ".sc").classList.contains("bad"), "case 52: .sc.bad");
+  assert.strictEqual(lk(x), LINKS_UP, "case 52: links line kept");
+  assert(!q(x, ".lk").hidden, "case 52: .lk shown");
+  for (const [i, name] of [[0, "Auto heat"], [1, "Auto cool"]]) {
+    const b = pills(x)[i];
+    assert(b.classList.contains("on") && b.classList.contains("clash"), `case 52: ${name} .on.clash`);
+    assert.strictEqual(b.getAttribute("aria-pressed"), "true", `case 52: ${name} pressed`);
+    assert.strictEqual(b.querySelector("span").textContent, `${name} on`, `case 52: ${name} text`);
+    assert.strictEqual(b.querySelector("ha-icon").getAttribute("icon"), "mdi:robot", `case 52: ${name} icon`);
+  }
+  x.remove();
+  x = mount(three, { [COOL_A]: "on", "input_boolean.auto_dry": "on" });
+  assert.strictEqual(sc(x), "Auto heat, Auto cool and Auto dry all on", "case 52: three on");
+  assert(q(x, ".sc").classList.contains("bad"), "case 52: three on .bad");
+  assert.strictEqual(qa(x, ".pill.clash").length, 3, "case 52: three clash pills");
+  x.remove();
+  x = mount(exclusive());
+  assert(!qa(x, ".pill.clash").length && !q(x, ".sc").classList.contains("bad"), "case 52: one on → no clash");
+  x.remove();
+  // ---- Case 53: clash without links; option false ----
+  x = mount(exclusive({ links: undefined }), { [COOL_A]: "on" });
+  assert.strictEqual(sc(x), "Auto heat and Auto cool both on", "case 53: clash replaces the summary");
+  assert(q(x, ".sc").classList.contains("bad"), "case 53: .bad");
+  x.remove();
+  x = mount(without("links"), { [COOL_A]: "on" });
+  assert.strictEqual(sc(x), "Auto heat on · Auto cool on", "case 53: option false → summary");
+  assert(!q(x, ".sc").classList.contains("bad"), "case 53: option false → no .bad");
+  assert(!qa(x, ".pill.clash").length, "case 53: option false → no .clash");
+  x.remove();
+  // ---- Case 54: fixing a clash from the card ----
+  reset();
+  x = mount(exclusive(), { [COOL_A]: "on" });
+  pills(x)[0].click();
+  await flush();
+  assert.strictEqual(dlgTitle(), "Turn off Auto heat", "case 54: title");
+  await confirmIn();
+  assert.strictEqual(calls.length, 1, "case 54: one call");
+  callIs(calls[0], ["automation", "turn_off", { entity_id: HEAT_A }, undefined, false], "case 54 turn_off");
+  reset();
+  behave = "hold";
+  tile(x, "heat:2").click();
+  await flush();
+  assert.strictEqual(sc(x), "Sending…", "case 54: Sending… takes over the clash");
+  assert(!q(x, ".sc").classList.contains("bad"), "case 54: Sending… without .bad");
+  pend.splice(0).forEach((y) => y.res());
+  await flush();
+  reset();
+  x.remove();
+  // ---- Case 55: validation ----
+  throwsMsg(() => new Card().setConfig({ ...clone(CFG), automations_exclusive: "yes" }), "automations_exclusive must be true or false", "case 55: not a boolean");
+  assert.doesNotThrow(() => new Card().setConfig({ ...clone(CFG), automations_exclusive: true, automations: [clone(CFG.automations[0])] }), "case 55: one automation accepted");
+  assert.doesNotThrow(() => new Card().setConfig({ ...clone(CFG), automations_exclusive: false }), "case 55: false accepted");
 
   console.log("ALL AIRCON TESTS PASSED");
   process.exit(0);

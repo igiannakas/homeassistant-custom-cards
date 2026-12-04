@@ -153,6 +153,8 @@ Most of them generalise to any dashboard.
 - A device with no feedback (an IR aircon: the helper only says what the last script sent) always offers Off and always sends it – whatever the card shows, while other commands are on their way, never disabled, never debounced. Someone may have used the remote.
 - A lit setting tile sends again when tapped (re-sync after IR drift); only a second tap on a tile whose own command is still on its way is ignored.
 - A command shows its target at once with "Sending…" under the title until the script finishes, and goes back at once, with the script's error, when it fails.
+- A status line reports what can fail, not a heartbeat: "checked 09:40" from an every-minute automation said nothing ("there is no success/fail in it"). Name the links the card depends on (the blaster that sends, the sensor that measures): quiet while online, red on the offline part only, each opening its own more-info; controls stay enabled. Choose the entity by its history: a zone's connectivity can be off for hours while readings still arrive.
+- Automations that must not run together are exclusive in the card: turning one on turns the other off first and the dialog names it; both found on is shown in red.
 
 ## Process
 

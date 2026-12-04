@@ -6,8 +6,9 @@
  * ("23C Heating", "AC Off") and every setting is a script. So the card:
  *
  *   - shows what the helper says in words ("Aircon · Heating 23°"), the circle in the mode's
- *     colour (grey while off), and under it what the automations are doing ("Auto heat on ·
- *     checked 08:56", amber once a timed automation is overdue);
+ *     colour (grey while off), and under it whether what the aircon depends on is connected
+ *     ("IR blaster online · Tado online", the offline part in red, each part its own tap
+ *     target) – or, without such links, what the automations are doing ("Auto heat on");
  *   - has a Heat / Cool selector that swaps the rows of setting tiles (it sends nothing); each
  *     row starts with Off, lit teal while the aircon is off;
  *   - always sends Off, whatever it believes (the remote may have been used), and sends a lit
@@ -15,13 +16,15 @@
  *   - shows a tap's target at once with "Sending…", and goes back with a message if the script
  *     fails;
  *   - ends with the room's readings (each opens its more-info) and the automations as pills that
- *     ask before turning one on or off (hold a pill for its more-info).
+ *     ask before turning one on or off (hold a pill for its more-info). With
+ *     automations_exclusive, turning one on switches the others off first, and two found on
+ *     anyway turn red.
  *
  * Exact text only: a tile is lit when the helper's text equals its `state`; numbers are never
  * parsed out of the text. See cards/aircon-card/README.md for every option.
  */
 
-const AIR_VERSION = "1.0.0";
+const AIR_VERSION = "1.1.0";
 const AIR_TAG = "aircon-card";
 
 // A segment the user picked stays picked this long after their last tap on a segment or tile.
@@ -44,7 +47,8 @@ const GREY = color("grey");
 // Teal = you can tap or pick this: the Off tile while the aircon is off, the automation pills
 // that are on, and the dialogs they open (design tokens → Colours).
 const TEAL = color("teal");
-const AMBER = color("amber");
+// Red = a call for attention: a link that is offline, automations that clash.
+const RED = color("red");
 const tint = (c, p) => `color-mix(in srgb, ${c} ${p}%, transparent)`;
 const tx = (c, p = 70) => `color-mix(in srgb, ${c} ${p}%, var(--primary-text-color))`;
 const esc = (s) =>
@@ -56,6 +60,10 @@ const isEntity = (v) => typeof v === "string" && /^[a-z_]+\.\w+$/.test(v);
 const isAction = (v) => typeof v === "string" && /^[a-z_]+\.\w+$/.test(v);
 const LIVE = (s) => s !== undefined && s !== null && s !== "unavailable" && s !== "unknown";
 const AUTO_DOMAINS = ["automation", "input_boolean", "switch"];
+// A link (the IR blaster, a sensor's connection) whose state reads like one of these is offline.
+const LINK_DOWN = ["unavailable", "off", "not_home", "disconnected", "offline"];
+/* "A", "A and B", "A, B and C". */
+const andList = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
 /* An element's laid-out width in CSS px: sub-pixel (a fit check never uses the rounded
    clientWidth – a 0.1px overflow still wraps) and untouched by transforms (the card editor's
@@ -64,27 +72,6 @@ const laidOut = (el, fallback) => {
   const w = parseFloat(getComputedStyle(el).width);
   return w > 0 ? w : fallback;
 };
-
-/* Clock parts of a moment in a time zone (undefined = the browser's). */
-function zoned(ms, tz) {
-  const parts = {};
-  for (const p of new Intl.DateTimeFormat("en-GB", {
-    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).formatToParts(new Date(ms)))
-    parts[p.type] = p.value;
-  return { day: `${parts.year}-${parts.month}-${parts.day}`, min: Number(parts.hour) * 60 + Number(parts.minute), hm: `${parts.hour}:${parts.minute}` };
-}
-
-/* A moment near now, past or future: "07:00" on the same day, "Tue 18:10" within a week either
-   side, "4 Oct" further away. */
-function clock(ms, now, tz) {
-  const a = zoned(ms, tz);
-  if (a.day === zoned(now, tz).day) return a.hm;
-  const days = Math.abs(now - ms) / 864e5;
-  const opts = days < 6.5 ? { weekday: "short" } : { day: "numeric", month: "short" };
-  const d = new Intl.DateTimeFormat("en-GB", { ...opts, timeZone: tz }).format(new Date(ms));
-  return days < 6.5 ? `${d} ${a.hm}` : d;
-}
 
 /* A reading with its unit, in the house formats: degrees to one decimal with the bare "°"
    ("23.2°"), whole numbers for %, ppm and W ("38%"), anything else at the entity's display
@@ -175,6 +162,15 @@ function normalise(config) {
     return { entity: o.entity, name: o.name ? String(o.name) : "" };
   });
 
+  // What the aircon depends on (the IR blaster that sends, the sensor that measures).
+  const links = list(c.links);
+  if (links.length > 4) throw new Error("At most 4 links");
+  const lk = links.map((l, i) => {
+    const o = typeof l === "string" ? { entity: l } : l || {};
+    if (!isEntity(o.entity)) throw new Error(`links[${i}]: "${o.entity ?? ""}" is not an entity id`);
+    return { entity: o.entity, name: o.name ? String(o.name) : "" };
+  });
+
   const autos = list(c.automations);
   if (autos.length > 3) throw new Error("At most 3 automations");
   const ids = modes.map((m) => m.id);
@@ -184,23 +180,21 @@ function normalise(config) {
     if (!AUTO_DOMAINS.includes(o.entity.split(".")[0])) throw new Error(`automations[${i}]: use an automation, input_boolean or switch`);
     if (o.mode !== undefined && o.mode !== null && !ids.includes(String(o.mode)))
       throw new Error(`automations[${i}]: mode "${o.mode}" is not one of the modes (${ids.join(", ")})`);
-    let poll = null;
-    if (o.poll_minutes !== undefined && o.poll_minutes !== null) {
-      poll = typeof o.poll_minutes === "boolean" ? null : num(o.poll_minutes);
-      if (poll === null || poll <= 0) throw new Error(`automations[${i}]: poll_minutes must be a number above 0`);
-    }
     return {
       entity: o.entity, name: o.name ? String(o.name) : "", mode: o.mode !== undefined && o.mode !== null ? String(o.mode) : null,
-      poll, confirm_on: o.confirm_on ? String(o.confirm_on) : "", confirm_off: o.confirm_off ? String(o.confirm_off) : "",
+      confirm_on: o.confirm_on ? String(o.confirm_on) : "", confirm_off: o.confirm_off ? String(o.confirm_off) : "",
     };
   });
+
+  if (c.automations_exclusive !== undefined && c.automations_exclusive !== null && typeof c.automations_exclusive !== "boolean")
+    throw new Error("automations_exclusive must be true or false");
 
   return {
     entity: c.entity,
     name: c.name !== undefined && c.name !== null && String(c.name) !== "" ? String(c.name) : "Aircon",
     icon: c.icon ? String(c.icon) : "mdi:air-conditioner",
     off: { states: offStates, action: off.action, data: off.data, target: off.target, label: off.label ? String(off.label) : "Off" },
-    modes, byState, keys, readings: rd, automations: au,
+    modes, byState, keys, readings: rd, links: lk, automations: au, exclusive: c.automations_exclusive === true,
   };
 }
 
@@ -230,41 +224,26 @@ function reached(cfg, key, raw) {
   return !!cfg.keys.get(key)?.tile.states.includes(raw);
 }
 
-/* The automations' part of the status line (see the README's table). */
-function statusLine(hass, cfg, now, names) {
-  const S = hass.states;
-  const tz = hass.locale?.time_zone === "server" ? hass.config?.time_zone : undefined;
+/* Without links: what the automations are doing ("Auto heat on", "Manual control"). */
+function autoSummary(hass, cfg, names) {
   const parts = [];
-  const on = [];
   cfg.automations.forEach((a, i) => {
-    const s = S[a.entity];
+    const s = hass.states[a.entity];
     if (!s || !LIVE(s.state)) parts.push(`${names[i]} unavailable`);
-    else if (s.state === "on") {
-      parts.push(`${names[i]} on`);
-      on.push({ a, s });
-    }
+    else if (s.state === "on") parts.push(`${names[i]} on`);
   });
-  if (!parts.length) return { parts: ["Manual control"], warn: false };
-  if (!on.length) return { parts, warn: false };
-  const last = (s) => {
-    const t = Date.parse(s.attributes?.last_triggered ?? "");
-    return Number.isFinite(t) ? t : null;
-  };
-  const polled = on.filter((o) => o.a.poll !== null);
-  if (polled.length) {
-    const times = polled.map((o) => ({ t: last(o.s), poll: o.a.poll }));
-    if (times.some((x) => x.t === null)) return { parts: [...parts, "not checked yet"], warn: false };
-    const oldest = Math.min(...times.map((x) => x.t));
-    // A timer that checks every `poll` minutes is overdue after three missed checks (at least two
-    // minutes late): the automation, or Home Assistant, has stopped.
-    const stale = times.some((x) => now - x.t > Math.max(3 * x.poll, x.poll + 2) * 60000);
-    return { parts: [...parts, `${stale ? "last checked" : "checked"} ${clock(oldest, now, tz)}`], warn: stale };
-  }
-  if (on.length === 1) {
-    const t = last(on[0].s);
-    if (t !== null) return { parts: [...parts, `last ran ${clock(t, now, tz)}`], warn: false };
-  }
-  return { parts, warn: false };
+  return parts.length ? parts : ["Manual control"];
+}
+
+/* A link's verdict: not found or offline (red), status unknown (quiet: not an alarm), online. */
+function linkPart(hass, l) {
+  const s = hass.states[l.entity];
+  const name = l.name || s?.attributes?.friendly_name || l.entity;
+  if (!s) return { text: `${name} not found`, tone: "gone" };
+  const v = String(s.state).toLowerCase();
+  if (LINK_DOWN.includes(v)) return { text: `${name} offline`, tone: "down" };
+  if (v === "unknown") return { text: `${name} status unknown`, tone: "wait" };
+  return { text: `${name} online`, tone: "up" };
 }
 
 /*
@@ -272,7 +251,7 @@ function statusLine(hass, cfg, now, names) {
  * tap in flight (shown as if it had happened), the segment the user picked (only while fresh)
  * and the last mode seen running on this device.
  */
-function model(hass, cfg, now, ui) {
+function model(hass, cfg, ui) {
   const S = hass.states;
   const ent = S[cfg.entity];
   const raw = ent ? String(ent.state ?? "") : null;
@@ -303,8 +282,17 @@ function model(hass, cfg, now, ui) {
   if (!tab && ui.lastMode && ids.includes(ui.lastMode)) tab = ui.lastMode;
   if (!tab) tab = ids[0];
 
-  const status = ui.pending && !ui.pending.settled ? { parts: ["Sending…"], warn: false }
-    : cfg.automations.length ? statusLine(hass, cfg, now, names) : { parts: [], warn: false };
+  // Exclusive automations found on together (switched outside the card): a call for attention.
+  const onNames = names.filter((_, i) => S[cfg.automations[i].entity]?.state === "on");
+  const clash = cfg.exclusive && onNames.length >= 2;
+  const links = cfg.links.map((l) => linkPart(hass, l));
+  const sending = !!ui.pending && !ui.pending.settled;
+  // Status line, first rule that applies. With links, the automations stay on their pills.
+  let status;
+  if (sending) status = { parts: ["Sending…"], bad: false };
+  else if (clash) status = { parts: [`${andList(onNames)} ${onNames.length === 2 ? "both" : "all"} on`], bad: true };
+  else if (cfg.links.length || !cfg.automations.length) status = { parts: [], bad: false };
+  else status = { parts: autoSummary(hass, cfg, names), bad: false };
 
   const readings = cfg.readings.map((r) => {
     const s = S[r.entity];
@@ -320,11 +308,11 @@ function model(hass, cfg, now, ui) {
     const s = S[a.entity];
     const live = !!s && LIVE(s.state);
     const on = live && s.state === "on";
-    return { live, on, icon: on ? "mdi:robot" : "mdi:robot-off", text: `${names[i]} ${!live ? "unavailable" : on ? "on" : "off"}` };
+    return { live, on, clash: clash && on, icon: on ? "mdi:robot" : "mdi:robot-off", text: `${names[i]} ${!live ? "unavailable" : on ? "on" : "off"}` };
   });
 
   return {
-    kind: shown.kind, word, color: col, lit, running, tab, status, readings, pills, names,
+    kind: shown.kind, word, color: col, lit, running, tab, status, links, showLinks: !sending, clash, readings, pills, names,
     // The mode to remember for this device: only a real run state, never a tap still in flight.
     seen: !ui.pending && real.kind === "run" ? real.mode.id : null,
   };
@@ -423,9 +411,11 @@ const CSS = `
      calc(10px - border) on the padding (a theme's bare 0 makes such a calc invalid). */
   ha-card { padding: 10px; }
   .wrap { margin: 0 calc(-1 * var(--ha-card-border-width, 1px)); }
-  /* Header: circle, name and status line are one button (the aircon's more-info), on one centre line. */
-  .open { all: unset; box-sizing: border-box; width: 100%; min-width: 0; display: flex; align-items: center; gap: 10px;
-    cursor: pointer; border-radius: 18px; -webkit-tap-highlight-color: transparent; }
+  /* Header: circle and text on one centre line. The whole row opens the aircon's more-info through
+     a stretched, empty button laid over it (.open), so the link buttons on the status line can sit
+     above it as tap targets of their own – no button inside a button. */
+  .head { position: relative; isolation: isolate; display: flex; align-items: center; gap: 10px; }
+  .open { all: unset; position: absolute; inset: 0; z-index: 1; border-radius: 18px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .shape { flex: 0 0 36px; width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
     transition: background-color 180ms; }
   .shape ha-icon { --mdc-icon-size: 24px; transition: color 180ms; }
@@ -440,8 +430,13 @@ const CSS = `
   .sc { font-size: 12px; line-height: 16px; letter-spacing: .4px; color: var(--secondary-text-color); }
   .sc:empty { display: none; }
   .sc .p { white-space: nowrap; }
-  /* A timed automation that has stopped checking: an early warning. */
-  .sc.warn { color: ${tx(AMBER, 70)}; }
+  /* The connections the aircon depends on, each its own tap target; the part that is offline is red. */
+  .lk { display: block; font-size: 12px; line-height: 16px; letter-spacing: .4px; color: var(--secondary-text-color); }
+  .lk[hidden] { display: none; }
+  .ln { all: unset; position: relative; z-index: 2; white-space: nowrap; cursor: pointer; border-radius: 4px; -webkit-tap-highlight-color: transparent; }
+  /* 30px tall to the finger (the chip tier) without moving the line. */
+  .ln::after { content: ""; position: absolute; inset: -4px 0 -10px; }
+  .ln.bad, .sc.bad { color: ${tx(RED, 85)}; }
   /* Mode selector: 32px segments in a 38px track. */
   .seg { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: rgba(var(--rgb-primary-text-color, 33,33,33), .05); margin-top: 10px; }
   .seg button { all: unset; box-sizing: border-box; flex: 1 1 0; min-width: 0; min-height: 32px; padding: 0 6px; border-radius: 9px; cursor: pointer;
@@ -482,11 +477,15 @@ const CSS = `
   .pill ha-icon { --mdc-icon-size: 18px; color: ${GREY}; }
   .pill.on { background: ${tint(TEAL, 18)}; color: ${tx(TEAL, 70)}; }
   .pill.on ha-icon { color: ${TEAL}; }
+  /* Exclusive automations found on together: a call for attention. */
+  .pill.clash { background: ${tint(RED, 18)}; color: ${tx(RED, 70)}; }
+  .pill.clash ha-icon { color: ${RED}; }
   .pill[disabled] { opacity: .45; cursor: default; }
   /* Press feedback without moving anything, so taps near an edge still land. */
-  .open:active, .seg button:active, .tile:active, .stats > button:active, .pill:not([disabled]):active { filter: brightness(.92); }
+  .head:has(.open:active), .ln:active, .seg button:active, .tile:active, .stats > button:active, .pill:not([disabled]):active { filter: brightness(.92); }
   .open:focus-visible, .seg button:focus-visible, .tile:focus-visible, .stats > button:focus-visible, .pill:focus-visible {
     outline: 2px solid var(--primary-color); outline-offset: 1px; }
+  .ln:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 `;
 
 /* Ink alignment (design rule): every line of a text block starts on the title's vertical line,
@@ -554,7 +553,9 @@ class AirconCard extends HTMLElement {
         { name: "off", selector: { object: {} } },
         { name: "modes", selector: { object: {} } },
         { name: "readings", selector: { object: {} } },
+        { name: "links", selector: { object: {} } },
         { name: "automations", selector: { object: {} } },
+        { name: "automations_exclusive", selector: { boolean: {} } },
       ],
       computeLabel: (s) =>
         ({
@@ -564,14 +565,17 @@ class AirconCard extends HTMLElement {
           off: "Off (state and action)",
           modes: "Modes and their tiles",
           readings: "Readings",
+          links: "Connections",
           automations: "Automations",
+          automations_exclusive: "Only one automation on at a time",
         })[s.name] ?? s.name,
       computeHelper: (s) =>
         ({
           off: "{ state, action }",
           modes: "One entry per side: name, active_name, icon, color, tiles: [{ label, state, action, icon, name, hidden }]",
           readings: "Up to 4: { entity, name }",
-          automations: "{ entity, name, mode, poll_minutes, confirm_on, confirm_off }",
+          links: "Up to 4 things the aircon depends on: { entity, name }",
+          automations: "{ entity, name, mode, confirm_on, confirm_off }",
         })[s.name],
     };
   }
@@ -601,7 +605,7 @@ class AirconCard extends HTMLElement {
   }
 
   connectedCallback() {
-    // "checked 08:56" and the overdue warning move with the clock.
+    // A picked segment lapses after PICK_MS even when no state changes to render the card.
     clearInterval(this._timer);
     this._timer = setInterval(() => this._render(), 30000);
     if (this._hass) this._render();
@@ -644,10 +648,13 @@ class AirconCard extends HTMLElement {
         .join("") +
       `</div>`;
     root.innerHTML = `<style>${CSS}</style><ha-card><div class="wrap">
-      <button class="open" aria-label="${esc(`${c.name} details`)}">
+      <div class="head">
+        <button class="open" aria-label="${esc(`${c.name} details`)}"></button>
         <span class="shape"><ha-icon icon="${esc(c.icon)}"></ha-icon></span>
-        <span class="txt"><span class="nm"></span><span class="sc"></span></span>
-      </button>
+        <span class="txt"><span class="nm"></span><span class="sc"></span>${c.links.length ? `<span class="lk" role="group" aria-label="Connections">${c.links
+          .map((l, i) => `<button class="p ln" data-l="${i}"></button>`)
+          .join("&nbsp;· ")}</span>` : ""}</span>
+      </div>
       ${many ? `<div class="seg" role="tablist" aria-label="Mode">${c.modes
         .map((m, i) => `<button role="tab" id="tab-${domId[i]}" data-m="${esc(m.id)}" aria-controls="panel-${domId[i]}" aria-selected="${i ? "false" : "true"}" tabindex="${i ? "-1" : "0"}">` +
           `${m.icon ? `<ha-icon icon="${esc(m.icon)}"></ha-icon>` : ""}<span>${esc(m.name)}</span></button>`)
@@ -697,7 +704,7 @@ class AirconCard extends HTMLElement {
     } catch (e) {
       lastMode = null; // storage blocked (private mode): the tab falls back to the first mode
     }
-    const m = model(hass, cfg, now, { pending: this._pending, pick: this._pick, lastMode });
+    const m = model(hass, cfg, { pending: this._pending, pick: this._pick, lastMode });
     this._m = m;
     if (m.seen && m.seen !== lastMode) {
       try {
@@ -730,8 +737,16 @@ class AirconCard extends HTMLElement {
     set(root.querySelector(".nm"), `${esc(cfg.name)}<span class="st">&nbsp;· ${esc(m.word)}</span>`);
     const sc = root.querySelector(".sc");
     set(sc, m.status.parts.map((x) => `<span class="p">${esc(x)}</span>`).join("&nbsp;· "));
-    sc.classList.toggle("warn", m.status.warn);
-    root.querySelector(".txt").classList.toggle("one", !m.status.parts.length);
+    sc.classList.toggle("bad", m.status.bad);
+    const lk = root.querySelector(".lk");
+    if (lk) {
+      if (lk.hidden !== !m.showLinks) lk.hidden = !m.showLinks;
+      lk.querySelectorAll(".ln").forEach((b, i) => {
+        text(b, m.links[i].text);
+        b.classList.toggle("bad", m.links[i].tone === "down" || m.links[i].tone === "gone");
+      });
+    }
+    root.querySelector(".txt").classList.toggle("one", !m.status.parts.length && !lk);
 
     root.querySelectorAll(".seg [role='tab']").forEach((b) => {
       const sel = b.dataset.m === m.tab;
@@ -756,6 +771,7 @@ class AirconCard extends HTMLElement {
     root.querySelectorAll(".foot .pill").forEach((b, i) => {
       const s = m.pills[i];
       b.classList.toggle("on", s.on);
+      b.classList.toggle("clash", s.clash);
       attr(b, "aria-pressed", String(s.on));
       if (b.disabled !== !s.live) b.disabled = !s.live;
       const pi = b.querySelector("ha-icon");
@@ -853,6 +869,8 @@ class AirconCard extends HTMLElement {
     if (tab) return this._select(tab.dataset.m);
     const cell = t.closest(".stats > button");
     if (cell) return this._more(cell.dataset.e);
+    const link = t.closest(".ln");
+    if (link) return this._more(this._config.links[Number(link.dataset.l)]?.entity);
     if (t.closest(".open")) this._more(this._config.entity);
   }
 
@@ -920,14 +938,22 @@ class AirconCard extends HTMLElement {
   }
 
   /* An automation pill asks first, teal both ways (like the pill); the on/off decision is read
-     again once the dialog closes, in case it changed meanwhile. */
+     again once the dialog closes, in case it changed meanwhile. With automations_exclusive,
+     turning one on first turns off every other configured automation that is on – each call
+     awaited before the next, so the two never run together – and the dialog names them.
+     Turning one off never turns another on. Pills are never optimistic: they follow the states. */
   async _toggleAuto(i, pill) {
-    const a = this._config.automations[i];
+    const cfg = this._config;
+    const a = cfg.automations[i];
     if (!a || this._asking) return;
     const s = this._hass.states[a.entity];
     if (!s || !LIVE(s.state)) return;
     const on = s.state === "on";
-    const name = this._m?.names[i] || a.name || s.attributes?.friendly_name || a.entity;
+    const name = this._autoName(i);
+    const others = on ? [] : this._othersOn(i);
+    const switched = others.length
+      ? ` ${andList(others.map((j) => this._autoName(j)))} ${others.length === 1 ? "is" : "are"} switched off.`
+      : "";
     this._asking = true;
     let ok = false;
     try {
@@ -935,7 +961,7 @@ class AirconCard extends HTMLElement {
         title: `Turn ${on ? "off" : "on"} ${name}`,
         icon: "mdi:robot",
         color: TEAL,
-        text: on ? a.confirm_off || `${name} stops until you turn it back on.` : a.confirm_on || `${name} runs again.`,
+        text: on ? a.confirm_off || `${name} stops until you turn it back on.` : `${a.confirm_on || `${name} runs again.`}${switched}`,
         confirmLabel: on ? "Turn off" : "Turn on",
       });
     } finally {
@@ -945,12 +971,46 @@ class AirconCard extends HTMLElement {
     if (!ok) return;
     const now = this._hass.states[a.entity];
     if (!now || !LIVE(now.state)) return;
-    const isOn = now.state === "on";
-    try {
-      await this._hass.callService(a.entity.split(".")[0], isOn ? "turn_off" : "turn_on", { entity_id: a.entity }, undefined, false);
-    } catch (err) {
-      this._notify(err?.message || `Couldn't turn ${name} ${isOn ? "off" : "on"}.`);
+    const domain = (id) => id.split(".")[0];
+    if (now.state === "on") {
+      try {
+        await this._hass.callService(domain(a.entity), "turn_off", { entity_id: a.entity }, undefined, false);
+      } catch (err) {
+        this._notify(err?.message || `Couldn't turn ${name} off.`);
+      }
+      return;
     }
+    // Read again: the calls switch off what is on now, not what the dialog named.
+    const off = this._othersOn(i);
+    for (const j of off) {
+      const id = cfg.automations[j].entity;
+      try {
+        await this._hass.callService(domain(id), "turn_off", { entity_id: id }, undefined, false);
+      } catch (err) {
+        this._notify(`${err?.message || `Couldn't turn ${this._autoName(j)} off.`} ${name} stays off.`);
+        return;
+      }
+    }
+    try {
+      await this._hass.callService(domain(a.entity), "turn_on", { entity_id: a.entity }, undefined, false);
+    } catch (err) {
+      const msg = err?.message || `Couldn't turn ${name} on.`;
+      this._notify(off.length ? `${msg} ${andList(off.map((j) => this._autoName(j)))} ${off.length === 1 ? "is" : "are"} now off.` : msg);
+    }
+  }
+
+  /* With automations_exclusive: the other configured automations that are on, in config order
+     (an unavailable one is neither named nor called). */
+  _othersOn(i) {
+    const cfg = this._config;
+    if (!cfg.exclusive) return [];
+    return cfg.automations.map((_, j) => j).filter((j) => j !== i && this._hass.states[cfg.automations[j].entity]?.state === "on");
+  }
+
+  /* An automation's name on its pill and in messages: never an entity id unless it has no other. */
+  _autoName(i) {
+    const a = this._config.automations[i];
+    return a.name || this._hass.states[a.entity]?.attributes?.friendly_name || a.entity;
   }
 
   /* Hold an automation pill for its more-info (a tap asks, then toggles it). */

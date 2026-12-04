@@ -1,7 +1,8 @@
 # Aircon card
 
 `custom:aircon-card` – an IR-controlled aircon driven by scripts, in one card: what it is doing,
-Heat / Cool setting tiles with an Off that always sends, the room's readings, and the automations
+Heat / Cool setting tiles with an Off that always sends, the room's readings, whether what it
+depends on is connected, and the automations
 that drive it.
 
 <p>
@@ -14,11 +15,16 @@ sensor), such as `23C Heating` or `AC Off`. The card reads that text and calls t
 
 - **Header:** the circle in the mode's colour while the aircon runs (orange heating, blue cooling),
   grey while it is off; "Aircon · Heating 23°" ("Off", "Unavailable", or the helper's own text when
-  it matches no tile). Under it, what the automations are doing: "Auto heat on · checked 08:56",
-  "Auto heat on · Auto cool on · checked 08:56", "Manual control" when none is on. For an automation
-  that checks on a timer (`poll_minutes`), the line turns amber – "last checked 08:16" – once it is
-  overdue (three missed checks, and at least two minutes late), and reads "not checked yet" before
-  its first run. Tap the header for the helper's more-info.
+  it matches no tile). Tap the header for the helper's more-info. Under the name, the first of
+  these that applies:
+
+  | Situation | Line under the name |
+  |---|---|
+  | A command on its way | "Sending…" |
+  | Exclusive automations found on together | "Auto heat and Auto cool both on" (red), above the connections |
+  | Connections configured | "IR blaster online · Sensor online" – an offline part in red; each part opens its own more-info |
+  | No connections, automations configured | "Auto heat on", "Auto heat on · Auto cool on", "Manual control" when none is on, "Auto heat unavailable" |
+  | Neither | nothing |
 - **Heat / Cool selector:** swaps the row of tiles below; it sends nothing. It shows the side
   that is running; while the aircon is off, the side of the one automation that is on, else the
   side last seen running on this device, else the first. A side you pick stays for two minutes
@@ -32,6 +38,24 @@ sensor), such as `23C Heating` or `AC Off`. The card reads that text and calls t
 - **Readings:** each opens its own more-info ("23.2°", "38%").
 - **Automation pills:** "Auto heat on" glows teal; "Auto cool off" is grey. A tap asks first, then
   turns it on or off; hold a pill for the automation's more-info.
+- With `automations_exclusive: true`, turning one automation on switches the others off first and
+  the dialog says which; if two are found on anyway, their pills and the line under the title turn
+  red until you turn one off.
+
+## Connections
+
+The card can't hear from the aircon, but it can tell you whether the things it depends on are
+reachable: the IR blaster that sends the commands, the sensor that measures the room. List them
+under `links`. Each reads "online" while its entity is up and "offline", in red, when its state is
+`unavailable`, `off`, `not_home`, `disconnected` or `offline` (in any case); "not found" (red) when
+the entity doesn't exist. `unknown` reads "status unknown" and is not an alarm – it is what most
+entities say for a moment after a restart. Any other state counts as online. The tiles and Off stay
+enabled whatever the links say: a command may still get through, and Off must always be possible.
+
+Pick, for each device, the entity that goes offline when the device does – usually its own
+connectivity sensor or the remote entity itself – and check its history first: some connectivity
+sensors report "off" for hours while the readings still arrive. A `problem` sensor (on = a fault)
+reads the other way round and is not supported.
 
 ## Why Off always sends
 
@@ -82,17 +106,19 @@ readings:
   - { entity: sensor.living_room_temperature, name: Inside }
   - { entity: sensor.living_room_humidity, name: Humidity }
   - { entity: sensor.outdoor_temperature, name: Outside }
+links:
+  - { entity: remote.living_room_ir, name: IR blaster }
+  - { entity: binary_sensor.room_sensor_connection, name: Sensor }
+automations_exclusive: true
 automations:
   - entity: automation.aircon_heating
     name: Auto heat
     mode: heat
-    poll_minutes: 1
     confirm_on: The aircon heats when the room is cold and switches off once it is warm.
     confirm_off: The aircon stays as it is now until you change it.
   - entity: automation.aircon_cooling
     name: Auto cool
     mode: cool
-    poll_minutes: 1
 grid_options: { columns: full }
 ```
 
@@ -121,11 +147,16 @@ A **hidden** tile is a setting the card recognises but doesn't offer: above, an 
 | `tiles[].name` | no | `label` | Long name for the header, screen readers and messages ("25° full fan"). |
 | `tiles[].hidden` | no | `false` | Recognised in the header but not drawn. |
 | `readings` | no | – | Up to 4 `{ entity, name }`. `name` defaults to Temperature / Humidity by device class, else the friendly name. |
-| `automations` | no | – | Up to 3 pills (`automation`, `input_boolean` or `switch`). Without any, there is no footer and no status line. |
+| `links` | no | – | Up to 4 things the aircon depends on, `{ entity, name }` (or just the entity id): the line under the name reports each as online or offline, and each opens its more-info. See *Connections*. |
+| `links[].entity` | yes | – | Any entity whose state says whether the link is up. |
+| `links[].name` | no | friendly name, else the id | Short name on the line ("IR blaster"). |
+| `automations` | no | – | Up to 3 pills (`automation`, `input_boolean` or `switch`). Without any, there is no footer. |
 | `automations[].name` | no | friendly name | "Auto heat on" / "Auto heat off". |
 | `automations[].mode` | no | – | The side it belongs to (which side shows while the aircon is off). |
-| `automations[].poll_minutes` | no | – | For an automation that checks on a timer: the status says "checked 08:56" and warns when overdue. Without it: "last ran 08:56". |
 | `automations[].confirm_on` / `confirm_off` | no | "Auto heat runs again." / "Auto heat stops until you turn it back on." | The text in the confirmation. |
+| `automations_exclusive` | no | `false` | Only one automation on at a time: turning one on first turns off every other one that is on (the dialog names them). Turning one off never turns another on. |
+
+`poll_minutes` is ignored since 1.1.0 – remove it.
 
 Every state text must belong to one tile (or Off) only; the card says so if two share one, since it
 couldn't tell which is on. State texts are compared exactly – the card never reads numbers out of

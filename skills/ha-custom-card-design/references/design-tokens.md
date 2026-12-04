@@ -267,4 +267,4 @@ button.dismiss .glyph ha-icon { color: var(--primary-text-color); }
 - Robot vacuum: docked and idle grey, cleaning and returning orange (the room it cleans and a
   running dock job too; Clean and Resume filled orange), paused, error and needs-you red, offline grey.
 - Aircon: off grey (with the Off tile lit teal), heating orange, cooling blue; the lit setting tile glows in
-  its mode's colour.
+  its mode's colour; a dependency offline is red on its status part only, the circle keeps the aircon's colour.
