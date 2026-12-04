@@ -3346,7 +3346,7 @@ async function registerBinDayCard() {
 registerBinDayCard();
 })();
 
-/* ===== climate-modes-card 1.5.0 ===== */
+/* ===== climate-modes-card 1.6.0 ===== */
 (() => {
 /*
  * Climate modes card – https://github.com/igiannakas/homeassistant-custom-cards
@@ -3361,11 +3361,13 @@ registerBinDayCard();
  * the heating is doing instead of the mode: which rooms are calling for heat, Idle, or a
  * lock (e.g. summer mode) – and the icon follows. Tile names are never cut: the tiles stay in
  * one row while every name fits – with the tighter phone spacing if that is what it takes –
- * and only then wrap into balanced rows.
+ * and only then wrap into balanced rows. With `boiler`, a line under the label row says what
+ * the boiler is doing ("Boiler firing · Hot water · 65° → 57°"), read from sensors that work
+ * it out in Home Assistant.
  * See cards/climate-modes-card/README.md for every option.
  */
 
-const CMC_VERSION = "1.5.0";
+const CMC_VERSION = "1.6.0";
 const CMC_TAG = "climate-modes-card";
 
 const NAMED = ["red", "pink", "purple", "deep-purple", "indigo", "blue", "light-blue", "cyan", "teal", "green", "light-green",
@@ -3387,6 +3389,8 @@ const askColor = (m) => {
   return c === GREY ? TEAL : c;
 };
 const tint = (c, p) => `color-mix(in srgb, ${c} ${p}%, transparent)`;
+// Coloured text is mixed toward the text colour so it stays readable (design tokens → Colours).
+const ink = (c, p) => `color-mix(in srgb, ${c} ${p}%, var(--primary-text-color))`;
 // Mode tile geometry, shared by the CSS and the fit check in _fitModes so the two can't drift:
 // the icon circle, the space between tiles, and a tile's sides – roomy, or the tight phone
 // spacing (6px, as the room lights and air quality cards use) when that keeps the tiles in one row.
@@ -3524,6 +3528,59 @@ function activity(hass, cfg) {
   return { kind: "idle", parts: ["Idle"], icon: cfg.icon, color: GREY };
 }
 
+/* The boiler line (optional `boiler`): what the burner is doing, worked out in Home Assistant
+   (a status sensor: firing / paused / starting / idle, or a plain on/off sensor), what is calling
+   for heat, whether it is short cycling, and the flow and return temperatures while water moves.
+   `heating`: the room names the label row already shows ("Heating · Living Room"), which the
+   line doesn't repeat. Returns null when the card has no boiler. */
+const BOILER_STATES = { firing: "firing", paused: "paused", starting: "starting", idle: "idle", on: "firing", off: "idle" };
+const NOTHING = ["", "none", "unknown", "unavailable"];
+const BOILER_STALE_MIN = 15;
+// "45 min", "3 h", "2 d" – a space and short units, like every card.
+function ago(ms) {
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 60) return `${m} min`;
+  if (m < 1440) return `${Math.floor(m / 60)} h`;
+  return `${Math.floor(m / 1440)} d`;
+}
+const reading = (s) => {
+  const v = s && !NOTHING.includes(String(s.state).toLowerCase()) ? Number(s.state) : NaN;
+  return Number.isFinite(v) ? v : null;
+};
+function boilerLine(hass, b, heating = [], now = Date.now()) {
+  if (!b?.entity) return null;
+  const st = hass.states[b.entity];
+  const state = BOILER_STATES[String(st?.state ?? "").toLowerCase()] || (st && !NOTHING.includes(String(st.state).toLowerCase()) ? String(st.state) : null);
+  // Firing is heat at work (orange); every other state is quiet. Short cycling is an early
+  // warning (amber), never red: the boiler protects itself, nothing is broken.
+  const word = state ? `Boiler ${state}` : "Boiler sensor offline";
+  const col = state === "firing" ? ink(color("orange"), 80) : null;
+  const sc = !!state && state !== "idle" && hass.states[b.short_cycling]?.state === "on";
+  const shown = new Set(heating.map((n) => String(n).toLowerCase()));
+  const cs = hass.states[b.calling]?.state;
+  const calling = !state || state === "idle" || NOTHING.includes(String(cs ?? "").toLowerCase()) ? []
+    : String(cs).split(",").map((n) => n.trim()).filter((n) => n && !shown.has(n.toLowerCase()));
+  // Temperatures only while water moves through the boiler (firing or paused); at rest they are
+  // just the pipes cooling. A reading the sensor hasn't changed for a while gets its age.
+  const fs = hass.states[b.flow];
+  const rs = hass.states[b.return];
+  const flow = reading(fs);
+  const ret = reading(rs);
+  const water = (state === "firing" || state === "paused") && (flow !== null || ret !== null);
+  let age = "";
+  if (water) {
+    const t = Math.max(...[fs, rs].filter(Boolean).map((s) => Date.parse(s.last_updated || s.last_changed) || 0));
+    const stale = Number(b.stale_minutes) > 0 ? Number(b.stale_minutes) : BOILER_STALE_MIN;
+    if (t > 0 && now - t >= stale * 60000) age = `${ago(now - t)} ago`;
+  }
+  return {
+    state, word, col, sc, calling,
+    flow: water ? (flow === null ? "–" : `${Math.round(flow)}°`) : "",
+    ret: water ? (ret === null ? "–" : `${Math.round(ret)}°`) : "",
+    age,
+  };
+}
+
 /* "All rooms · Night" as HTML: each part unbreakable, joined so the dot stays with the part
    before it (design tokens → Status lines). */
 const partsHtml = (parts) =>
@@ -3599,6 +3656,22 @@ const CSS = `
     box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform 160ms; }
   .switch.on .sw { background: var(--sw-color); }
   .switch.on .sw::after { transform: translateX(16px); }
+  /* Boiler line: a third line under the title and its summary, on the title's line (36px icon slot
+     + 10px gap), but free of the switch's column so it stays one line on a phone. It sits right under
+     the summary (the label row's 2px of slack taken back) and the tiles keep their 8px below. Parts
+     wrap only between each other: each is unbreakable, the dot stays with the part before it. */
+  .label.with-boiler { padding-bottom: 0; }
+  .boiler { display: block; margin-top: -2px; padding: 0 0 8px 46px; font-size: 12px; line-height: 16px; letter-spacing: .4px;
+    color: var(--secondary-text-color); }
+  .boiler.flush { margin-top: 0; padding-left: 0; }
+  .boiler .p { white-space: nowrap; }
+  .boiler .p.names { white-space: normal; }
+  .boiler .n { white-space: nowrap; }
+  .boiler [hidden] { display: none; }
+  .boiler .bv { all: unset; color: inherit; cursor: pointer; border-radius: 4px; -webkit-tap-highlight-color: transparent; }
+  .boiler .bv:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
+  .boiler.tap { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .boiler .sc { color: ${ink(color("amber"), 70)}; }
   /* Mode tiles: one row, equal widths while every name fits; a longer name takes the width it
      needs. If equal widths don't fit, the tiles keep one row with the tight phone spacing (.tight,
      6px sides) when every name still fits that way – the flex row keeps them as even as the names
@@ -3673,12 +3746,23 @@ function inkAlign(blocks) {
     }
   }
 }
-function inkSchedule(host, selector) {
+/* A line outside the title's block (the boiler line) starts on the title's first letter too. */
+function inkAlignTo(title, line) {
+  if (!title || !line || !inkVisible(line)) return;
+  const t = inkLead(title);
+  const l = inkLead(line);
+  if (!t?.text || !l?.text) return;
+  const ref = inkText(t.text);
+  if (ref !== null) inkSet(line, ref - inkText(l.text));
+}
+function inkSchedule(host, selector, extra) {
   if (host._inkQueued) return;
   host._inkQueued = true;
   requestAnimationFrame(() => {
     host._inkQueued = false;
-    if (host.shadowRoot) inkAlign(host.shadowRoot.querySelectorAll(selector));
+    if (!host.shadowRoot) return;
+    inkAlign(host.shadowRoot.querySelectorAll(selector));
+    extra?.();
   });
 }
 
@@ -3707,6 +3791,16 @@ class ClimateModesCard extends HTMLElement {
           { value: "activity", label: "What the heating is doing (Heating · Study / Idle)" },
         ] } } },
         { name: "lock", selector: { object: {} } },
+        { type: "expandable", name: "boiler", title: "Boiler (optional)", icon: "mdi:water-boiler", schema: [
+          { name: "entity", selector: { entity: { domain: ["sensor", "binary_sensor"] } } },
+          { name: "calling", selector: { entity: { domain: "sensor" } } },
+          { type: "grid", name: "", schema: [
+            { name: "flow", selector: { entity: { domain: "sensor", device_class: "temperature" } } },
+            { name: "return", selector: { entity: { domain: "sensor", device_class: "temperature" } } },
+          ] },
+          { name: "short_cycling", selector: { entity: { domain: "binary_sensor" } } },
+          { name: "stale_minutes", selector: { number: { min: 1, max: 120, step: 1, mode: "box", unit_of_measurement: "min" } } },
+        ] },
         { name: "modes", selector: { object: {} } },
       ],
       computeLabel: (s) =>
@@ -3721,6 +3815,12 @@ class ClimateModesCard extends HTMLElement {
           header_tap_action: "Header tap – icon, title and status (optional, e.g. open the climate view)",
           status: "Label row shows",
           modes: "Modes",
+          entity: "Boiler status (firing / paused / starting / idle, or on / off)",
+          calling: "What is calling (e.g. Hot water, Living Room)",
+          flow: "Flow temperature",
+          return: "Return temperature",
+          short_cycling: "Short cycling (on / off)",
+          stale_minutes: "Show the temperatures' age after (default 15 min)",
         })[s.name] ?? s.name,
       computeHelper: (s) =>
         ({
@@ -3728,6 +3828,9 @@ class ClimateModesCard extends HTMLElement {
           switch: "Shown after the title, e.g. summer mode or an automatic-aircon automation. Teal when on unless switch_color is set.",
           switch_tap_action: "Add confirmation: {title, text} in YAML to ask first.",
           lock: "With activity: {entity, text, icon, color} – e.g. summer mode: Summer · heating locked (grey unless color is set).",
+          entity: "Adds a line under the title: Boiler firing · Hot water · 65° → 57°. Leave empty for no boiler line.",
+          calling: "A comma-separated list, or None. Rooms the label row already names are not repeated.",
+          flow: "Shown while the boiler fires or pauses, as flow → return.",
         })[s.name],
     };
   }
@@ -3758,10 +3861,12 @@ class ClimateModesCard extends HTMLElement {
     this._ro?.disconnect();
     this._ro = null;
     this._statusKey = undefined;
+    const label = !!(c.title || c.icon);
     root.innerHTML = `<style>${CSS}</style><ha-card>
-      ${c.title || c.icon ? `<div class="label"><ha-icon icon="${esc(c.icon || "mdi:thermostat")}"${this._headerAction() ? ` class="tap" role="button" tabindex="0" aria-label="${esc(c.title || "Open")}"` : ""}></ha-icon>
+      ${label ? `<div class="label${c.boiler?.entity ? " with-boiler" : ""}"><ha-icon icon="${esc(c.icon || "mdi:thermostat")}"${this._headerAction() ? ` class="tap" role="button" tabindex="0" aria-label="${esc(c.title || "Open")}"` : ""}></ha-icon>
         <div class="lt"><span class="title">${esc(c.title || "")}</span><span class="status"></span></div>
         ${c.switch ? `<button class="switch" role="switch" style="--sw-color:${c.switch_color ? color(c.switch_color) : TEAL}"><span class="swl"></span><span class="sw"></span></button>` : ""}</div>` : ""}
+      ${c.boiler?.entity ? this._boilerHtml(label) : ""}
       <div class="modes">
         ${c.modes
           .map((m, i) => `<button class="mode" data-i="${i}" style="--c:${pickColor(m.color)}" aria-pressed="false">
@@ -3784,7 +3889,14 @@ class ClimateModesCard extends HTMLElement {
           tap_action: this._headerAction() });
       tapIcon.addEventListener("click", go);
       tapIcon.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), go()));
-      root.querySelectorAll(".label .title, .label .status").forEach((n) => { n.classList.add("tap"); n.addEventListener("click", go); });
+      root.querySelectorAll(".label .title, .label .status, .boiler").forEach((n) => { n.classList.add("tap"); n.addEventListener("click", go); });
+    } else {
+      // Without a header link every part of the boiler line opens its own sensor.
+      root.querySelector(".boiler")?.addEventListener("click", (e) => {
+        const k = e.target.closest?.("[data-k]")?.dataset.k;
+        const id = k && c.boiler[k];
+        if (id) this._fire("hass-more-info", { entityId: id });
+      });
     }
     // Names and the status line are measured: again when the card resizes and once the font has loaded.
     if (typeof ResizeObserver !== "undefined") {
@@ -3806,10 +3918,58 @@ class ClimateModesCard extends HTMLElement {
     return this._config.header_tap_action || this._config.icon_tap_action;
   }
 
+  /* The boiler line, built once: the state, then the optional parts, each behind its own
+     separator so a hidden part takes its dot with it. Each value is a button that opens its
+     sensor – unless the header is a link, which the whole line then follows (plain spans). */
+  _boilerHtml(label) {
+    const tag = label && this._headerAction() ? "span" : "button";
+    const v = (k, cls = "", t = "") => `<${tag} class="bv${cls}" data-k="${k}">${t}</${tag}>`;
+    const opt = (cls, inner, p = "p") => `<span class="o ${cls}" hidden><span class="sep">&nbsp;· </span><span class="${p}">${inner}</span></span>`;
+    return `<div class="boiler${label ? "" : " flush"}">` +
+      `<span class="p bs">${v("entity")}</span>` +
+      opt("bsc", v("short_cycling", " sc", "short cycling")) +
+      opt("bcl", v("calling"), "p names") +
+      opt("bt", `${v("flow")} → ${v("return")}`) +
+      opt("bage", "") +
+      "</div>";
+  }
+
+  /* Write only what changed, so a tap never lands on a replaced node. */
+  _renderBoiler() {
+    const row = this.shadowRoot.querySelector(".boiler");
+    if (!row) return;
+    const heating = this._status?.kind === "heating" && Array.isArray(this._status.parts[1]) ? this._status.parts[1] : [];
+    const b = boilerLine(this._hass, this._config.boiler, heating);
+    const q = (s) => row.querySelector(s);
+    const text = (n, t) => n.textContent !== t && (n.textContent = t);
+    const show = (n, on) => n.hidden !== !on && (n.hidden = !on);
+    const st = q(".bs .bv");
+    text(st, b.word);
+    // Compared with what was last written: the browser serialises color-mix() its own way.
+    if (st._col !== (b.col || "")) {
+      st.style.color = b.col || "";
+      st._col = b.col || "";
+    }
+    row.dataset.state = b.state || "offline";
+    show(q(".bsc"), b.sc);
+    show(q(".bcl"), b.calling.length > 0);
+    const names = b.calling.map((n) => `<span class="n">${esc(n)}</span>`).join(", ");
+    const cl = q(".bcl .bv");
+    if (cl._h !== names) {
+      cl.innerHTML = names;
+      cl._h = names;
+    }
+    show(q(".bt"), !!b.flow);
+    text(q('.bt [data-k="flow"]'), b.flow);
+    text(q('.bt [data-k="return"]'), b.ret);
+    show(q(".bage"), !!b.age);
+    text(q(".bage .p"), b.age);
+  }
+
   _render() {
     if (!this._config || !this._hass) return;
     if (!this._built) this._build();
-    inkSchedule(this, ".lt");
+    inkSchedule(this, ".lt", () => inkAlignTo(this.shadowRoot.querySelector(".label .title"), this.shadowRoot.querySelector(".boiler:not(.flush)")));
     const hass = this._hass;
     const root = this.shadowRoot;
     const c = this._config;
@@ -3845,6 +4005,7 @@ class ClimateModesCard extends HTMLElement {
     const shown = ic?.classList.contains("tap") && this._headColor === GREY ? TEAL : this._headColor;
     if (ic && ic.style.color !== shown) ic.style.color = shown;
     this._fitStatus();
+    this._renderBoiler();
     const sw = root.querySelector(".switch");
     if (sw) {
       const s = hass.states[c.switch];

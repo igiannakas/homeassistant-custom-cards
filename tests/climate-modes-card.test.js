@@ -413,6 +413,164 @@ const cfg = {
   assert(/\.mode\.on \{ background: color-mix\(in srgb, var\(--c\) 10%, transparent\)/.test(css), "active tint 10%");
   assert(/\.status \.p \{ white-space: nowrap; \}/.test(css));
 
+  // Boiler line (optional `boiler`): what the boiler is doing, under the label row.
+  {
+    const B = { entity: "sensor.boiler_status", calling: "sensor.boiler_calling", flow: "sensor.boiler_flow_temperature",
+      return: "sensor.boiler_return_temperature", short_cycling: "binary_sensor.boiler_short_cycling" };
+    const fresh = new Date(Date.now() - 60000).toISOString();
+    const bh = ({ status, calling = "None", flow = "65.04", ret = "56.6", sc = "off", actions = ["idle", "idle", "idle", "idle"], updated = fresh, summer = "off" }) => {
+      const h = th(actions, summer);
+      const put = (id, state, extra = {}) => (h.states[id] = { entity_id: id, state, attributes: {}, last_updated: updated, last_changed: updated, ...extra });
+      if (status !== undefined) put(B.entity, status);
+      put(B.calling, calling);
+      put(B.flow, flow);
+      put(B.return, ret);
+      put(B.short_cycling, sc);
+      return h;
+    };
+    const live = { ...cfg, title: "Heating controls", status: "activity", switch: "input_boolean.summer", switch_name: "Summer",
+      lock: { entity: "input_boolean.summer", text: "Summer · heating locked", icon: "mdi:weather-sunny" }, boiler: B };
+
+    // No boiler config: the card exactly as before – no line, the label row keeps its 8px.
+    assert(!ar.querySelector(".boiler"), "no boiler line without boiler config");
+    assert(!ar.querySelector(".label").classList.contains("with-boiler"));
+    const bcss = ar.querySelector("style").textContent;
+    assert(/\.label \{ display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 0 8px; \}/.test(bcss), "label row unchanged");
+    assert(/\.label\.with-boiler \{ padding-bottom: 0; \}/.test(bcss));
+    assert(/\.boiler \{ display: block; margin-top: -2px; padding: 0 0 8px 46px; font-size: 12px; line-height: 16px; letter-spacing: \.4px;/.test(bcss),
+      "the boiler line: 12px secondary text on the title's line (36 + 10px), 8px above the tiles");
+    assert(/\.boiler \.p \{ white-space: nowrap; \}/.test(bcss), "parts stay whole");
+
+    const bc = document.createElement("climate-modes-card");
+    document.body.appendChild(bc);
+    bc.addEventListener("hass-more-info", (e) => calls.push(["more-info", e.detail.entityId]));
+    bc.setConfig(live);
+    bc.hass = bh({ status: "idle" });
+    const br = bc.shadowRoot;
+    const line = () => br.querySelector(".boiler");
+    // What is on screen: hidden parts (and the dot that goes with them) left out.
+    const shownText = (n) => (n.nodeType === 3 ? n.textContent : n.hidden ? "" : [...n.childNodes].map(shownText).join(""));
+    const said = () => shownText(line()).replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    const visible = () => [...line().querySelectorAll(".o")].filter((o) => !o.hidden).map((o) => o.className.replace("o ", ""));
+
+    // Firing on hot water, no room heating: flow → return, rounded, both their own sensors.
+    bc.hass = bh({ status: "firing", calling: "Hot water" });
+    assert(br.querySelector(".label").classList.contains("with-boiler"));
+    assert.strictEqual(line().previousElementSibling, br.querySelector(".label"), "right under the label row");
+    assert.strictEqual(line().nextElementSibling, br.querySelector(".modes"), "above the tiles");
+    assert.strictEqual(text(br.querySelector(".status")), "Idle");
+    assert.strictEqual(said(), "Boiler firing · Hot water · 65° → 57°");
+    eq(visible(), ["bcl", "bt"]);
+    const st = line().querySelector(".bs .bv");
+    assert(st.style.color.includes("--orange-color"), "firing is heat at work: orange text");
+    assert.strictEqual(line().dataset.state, "firing");
+
+    // Firing for one room the label row already names: not said twice.
+    bc.hass = bh({ status: "firing", calling: "Living Room", actions: ["heating", "idle", "idle", "idle"] });
+    assert.strictEqual(text(br.querySelector(".status")), "Heating · Living Room");
+    assert.strictEqual(said(), "Boiler firing · 65° → 57°", "Living Room is already in the label row");
+    // …but a zone the label row doesn't name (Tado's view, e.g. the hall) and hot water are.
+    bc.hass = bh({ status: "firing", calling: "Hot water, Living Room, Hall", actions: ["heating", "idle", "idle", "idle"] });
+    assert.strictEqual(said(), "Boiler firing · Hot water, Hall · 65° → 57°");
+    assert.strictEqual(line().querySelector(".bcl .bv").innerHTML, '<span class="n">Hot water</span>, <span class="n">Hall</span>', "names stay whole, wrap between them");
+
+    // Paused while short cycling: the interesting case – the room heats, the burner waits.
+    const keepSt = line().querySelector(".bs .bv");
+    const keepFlow = line().querySelector('[data-k="flow"]');
+    bc.hass = bh({ status: "paused", calling: "Hot water, Living Room", sc: "on", flow: "66.2", ret: "64.4", actions: ["heating", "idle", "idle", "idle"] });
+    assert.strictEqual(said(), "Boiler paused · short cycling · Hot water · 66° → 64°");
+    assert.strictEqual(line().querySelector(".bs .bv"), keepSt, "updated in place");
+    assert.strictEqual(line().querySelector('[data-k="flow"]'), keepFlow, "the temperature taps stay on the same node");
+    assert.strictEqual(keepSt.style.color, "", "paused is quiet: no colour of its own");
+    assert(/\.boiler \.sc \{ color: color-mix\(in srgb, var\(--amber-color, #ffc107\) 70%, var\(--primary-text-color\)\); \}/.test(bcss),
+      "short cycling is an early warning (amber), not red");
+    assert(!/\.boiler[^}]*--red-color/.test(bcss), "nothing red on the boiler line");
+
+    // Starting: something calls, the burner hasn't lit yet – no temperatures (no water moving).
+    bc.hass = bh({ status: "starting", calling: "Hot water" });
+    assert.strictEqual(said(), "Boiler starting · Hot water");
+    // Idle: nothing else to say; short cycling and calling never shown while idle.
+    bc.hass = bh({ status: "idle", calling: "Living Room", sc: "on" });
+    assert.strictEqual(said(), "Boiler idle");
+    eq(visible(), []);
+
+    // Unavailable sensors degrade quietly.
+    bc.hass = bh({ status: "unavailable", calling: "unavailable", flow: "unavailable", ret: "unavailable", sc: "unavailable" });
+    assert.strictEqual(said(), "Boiler sensor offline");
+    assert.strictEqual(line().dataset.state, "offline");
+    bc.hass = bh({ status: undefined });
+    assert.strictEqual(said(), "Boiler sensor offline", "missing entity");
+    bc.hass = bh({ status: "firing", calling: "unknown", flow: "unavailable", ret: "57.2" });
+    assert.strictEqual(said(), "Boiler firing · – → 57°", "one temperature missing: a dash");
+    bc.hass = bh({ status: "paused", flow: "unknown", ret: "unavailable" });
+    assert.strictEqual(said(), "Boiler paused", "no temperatures at all: left out");
+    // A plain on/off sensor works too.
+    bc.hass = bh({ status: "on", calling: "Hot water" });
+    assert.strictEqual(said(), "Boiler firing · Hot water · 65° → 57°");
+    bc.hass = bh({ status: "off" });
+    assert.strictEqual(said(), "Boiler idle");
+
+    // Stale readings (the sensor reports on change, at least every 10 min): age only once old.
+    bc.hass = bh({ status: "firing", calling: "Hot water", updated: new Date(Date.now() - 14 * 60000).toISOString() });
+    assert.strictEqual(said(), "Boiler firing · Hot water · 65° → 57°", "14 min: not stale yet");
+    bc.hass = bh({ status: "firing", calling: "Hot water", updated: new Date(Date.now() - 23 * 60000).toISOString() });
+    assert.strictEqual(said(), "Boiler firing · Hot water · 65° → 57° · 23 min ago");
+    bc.setConfig({ ...live, boiler: { ...B, stale_minutes: 30 } });
+    bc.hass = bh({ status: "firing", calling: "Hot water", updated: new Date(Date.now() - 23 * 60000).toISOString() });
+    assert.strictEqual(said(), "Boiler firing · Hot water · 65° → 57°", "stale_minutes moves the threshold");
+    bc.setConfig(live);
+
+    // Summer lock: the label row says so, the boiler line still says what the boiler does (hot water).
+    bc.hass = bh({ status: "firing", calling: "Hot water", summer: "on" });
+    assert.strictEqual(text(br.querySelector(".status")), "Summer · heating locked");
+    assert.strictEqual(said(), "Boiler firing · Hot water · 65° → 57°");
+
+    // Every value opens its own sensor.
+    bc.hass = bh({ status: "paused", calling: "Hot water", sc: "on" });
+    calls.length = 0;
+    for (const k of ["entity", "short_cycling", "calling", "flow", "return"]) {
+      const n = line().querySelector(`[data-k="${k}"]`);
+      assert.strictEqual(n.tagName, "BUTTON", `${k} is a button`);
+      n.click();
+    }
+    eq(calls.splice(0), ["sensor.boiler_status", "binary_sensor.boiler_short_cycling", "sensor.boiler_calling",
+      "sensor.boiler_flow_temperature", "sensor.boiler_return_temperature"].map((id) => ["more-info", id]));
+    line().click();
+    eq(calls.splice(0), [], "the gaps between values do nothing");
+
+    // With a header link, the boiler line is part of the header: plain text, one tap target.
+    const hb = document.createElement("climate-modes-card");
+    document.body.appendChild(hb);
+    hb.addEventListener("hass-more-info", (e) => calls.push(["more-info", e.detail.entityId]));
+    hb.setConfig({ ...live, header_tap_action: { action: "navigate", navigation_path: "/lovelace/climate" } });
+    hb.hass = bh({ status: "firing", calling: "Hot water" });
+    const hl = hb.shadowRoot.querySelector(".boiler");
+    assert(hl.classList.contains("tap"));
+    assert(!hl.querySelector("button"), "no buttons inside the header link");
+    const before = window.location.pathname;
+    hl.querySelector('[data-k="flow"]').click();
+    await tick();
+    assert.strictEqual(window.location.pathname, "/lovelace/climate", "the line follows the header link");
+    window.history.pushState(null, "", before);
+    eq(calls.splice(0), []);
+
+    // Without a label row the line starts on the content edge.
+    const nb = document.createElement("climate-modes-card");
+    document.body.appendChild(nb);
+    nb.setConfig({ modes: cfg.modes, thermostats: TH, boiler: B });
+    nb.hass = bh({ status: "idle" });
+    assert(nb.shadowRoot.querySelector(".boiler.flush"));
+    assert(!nb.shadowRoot.querySelector(".label"));
+
+    // The editor: an optional Boiler section with entity pickers.
+    const bform = Card.getConfigForm();
+    const sec = bform.schema.find((s) => s.name === "boiler");
+    assert.strictEqual(sec.type, "expandable");
+    const fields = JSON.stringify(sec.schema);
+    for (const k of ["entity", "calling", "flow", "return", "short_cycling", "stale_minutes"]) assert(fields.includes(`"name":"${k}"`), k);
+    for (const k of ["entity", "calling", "flow", "return", "short_cycling", "stale_minutes"]) assert(bform.computeLabel({ name: k }) !== k, `${k} labelled`);
+  }
+
   console.log("ALL CLIMATE-MODES TESTS PASSED");
   process.exit(0);
 })().catch((e) => {

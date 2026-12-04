@@ -25,6 +25,25 @@
   the mode.
 - The line under the title is never cut off: it wraps, and only between its parts
   ("All rooms" and "Night" each stay whole).
+- Optionally, with `boiler`, a **boiler line** under the title and its summary says what the
+  boiler is doing: "Boiler firing · Hot water · 65° → 57°", "Boiler paused · short cycling ·
+  66° → 64°", "Boiler starting · Hot water", "Boiler idle".
+  - The state comes from a status sensor (`firing`, `paused`, `starting`, `idle`, or a plain
+    `on` / `off` sensor) worked out in Home Assistant, so automations and reviews read the same
+    thing. "Boiler firing" is orange (heat at work); the other states are quiet.
+  - What is calling comes from a sensor holding a comma-separated list ("Hot water, Living Room",
+    or `None`). Rooms the summary already names ("Heating · Living Room") are not repeated, so
+    the interesting case reads plainly: "Heating · Living Room" over "Boiler paused · 66° → 64°".
+  - "short cycling" (amber, an early warning – not a fault) shows while its binary sensor is on
+    and the boiler is not idle.
+  - Flow → return temperatures, rounded, while water moves (firing or paused); at rest they are
+    left out. If neither reading has changed for `stale_minutes` (default 15) their age follows
+    ("· 23 min ago"). A missing reading is a dash; a status sensor that is unavailable reads
+    "Boiler sensor offline".
+  - Every value opens its own sensor's more-info (with `header_tap_action`, the line follows
+    the header link instead). It starts on the title's line, uses the full card width (not the
+    switch's column) and wraps only between its parts. Without `boiler` the card is exactly as
+    before.
 - A tile per mode. The active one glows in its own colour; a mode without one (or a
   grey one, like Off) glows teal – "what you picked" – so you can always see which is on.
 - **Tile names are never cut off or shrunk.** The tiles share one row at equal widths
@@ -103,6 +122,12 @@ switch_tap_action:
   confirmation:
     title: "{{ 'Turn off' if is_state('input_boolean.heating_summer_mode', 'on') else 'Turn on' }} summer mode"
     text: Every thermostat is locked at 5 °C while summer mode is on.
+boiler:
+  entity: sensor.boiler_status
+  calling: sensor.boiler_calling
+  flow: sensor.boiler_flow_temperature
+  return: sensor.boiler_return_temperature
+  short_cycling: binary_sensor.boiler_short_cycling
 ```
 
 Cooling example (entity + state modes and a switch in the label row):
@@ -134,9 +159,11 @@ modes:
 | `names` | With `activity`: room names per thermostat, e.g. `{ climate.study_thermostat: Study }`. Default: the friendly name without "Thermostat". |
 | `header_tap_action` | Makes the label row a link: the icon (which gets a filled circle), the title and the status line all run it, e.g. `{ action: navigate, navigation_path: /lovelace/climate }`. The switch keeps its own action. (`icon_tap_action` is the older name.) |
 | `switch_tap_action` | What tapping the switch does instead of toggling, e.g. `{ action: toggle, confirmation: { title: Summer mode } }` to ask first. |
+| `boiler` | Optional boiler line: `{ entity, calling, flow, return, short_cycling, stale_minutes }`. Only `entity` (the status sensor) is required; leave out what you don't have. |
 | `modes[].name`, `icon`, `color` | The tile. Use the colour's meaning: orange for heat, blue for cooling, grey for Off / Away. |
 | `modes[].preset` | Active when every thermostat has this preset. |
 | `modes[].active` | `{ entity, state }` – active when the entity is in that state (one value or a list). |
 | `modes[].tap_action` | What a tap does (see above). |
 
-In the visual editor the modes are edited as YAML.
+In the visual editor the modes are edited as YAML; the boiler has its own section with entity
+pickers.
