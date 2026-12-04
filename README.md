@@ -24,6 +24,7 @@ first in a confirmation dialog.
 | [Vacuum maintenance](cards/vacuum-maintenance-card/README.md) | The dock's clean and dirty water tanks up front (red when one needs you), then consumables as % of life left (or hours) and what's due next; Reset after replacing asks first. |
 | [Appliance](cards/appliance-card/README.md) | A plug-powered appliance (dehumidifier, air purifier, dryer): Running / Idle / Off, what its automation does next (read from the same helpers), a power pill like the printer's, and today's reading, run time, energy and cost. |
 | [Appliance alert](cards/appliance-alert-card/README.md) | An appliance that needs you (a water tank to empty) at the top of its page: shown only while its alert is on, when it stopped, and a Clear button. |
+| [Aircon](cards/aircon-card/README.md) | An IR-controlled aircon driven by scripts: what it is doing, Heat / Cool setting tiles with an Off that always sends, room readings, and its automations as pills that ask first. |
 | [Bin day](cards/bin-day-card/README.md) | Which bins go out, from a collections calendar: "Take the bins out tonight" the evening before, "Bins to be collected today" on the day, each bin in its own colour, and a Done on each alert. |
 | [Heating schedule](cards/heating-schedule-card/README.md) | Every room's heating day as a 24-hour bar in the mode colours, with now, what's next and Resume; tap a room to drag its times, pick the rooms and days, and save to the Scheduler integration. |
 
@@ -62,7 +63,7 @@ Taken from a live dashboard at phone width, light theme. A few show example valu
   </tr>
   <tr>
     <td valign="top" width="50%"><a href="cards/bin-day-card/README.md"><b>Bin day</b></a><br><img src="docs/screenshots/bin-day-card.png" alt="Bin day" width="384"></td>
-    <td valign="top" width="50%"></td>
+    <td valign="top" width="50%"><a href="cards/aircon-card/README.md"><b>Aircon</b></a><br><img src="docs/screenshots/aircon-card.png" alt="Aircon" width="384"></td>
   </tr>
 </table>
 

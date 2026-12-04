@@ -148,6 +148,12 @@ Most of them generalise to any dashboard.
   slack and no rounded `clientWidth`. A line 0.1px too wide wraps in the browser, and a 0.5px
   tolerance left "Garden" alone on a second line at 360px.
 
+## Aircon (Dec 2026)
+
+- A device with no feedback (an IR aircon: the helper only says what the last script sent) always offers Off and always sends it – whatever the card shows, while other commands are on their way, never disabled, never debounced. Someone may have used the remote.
+- A lit setting tile sends again when tapped (re-sync after IR drift); only a second tap on a tile whose own command is still on its way is ignored.
+- A command shows its target at once with "Sending…" under the title until the script finishes, and goes back at once, with the script's error, when it fails.
+
 ## Process
 
 - Show ideas and a mock-up first, with every reading the old view had. Implement after the go-ahead.
