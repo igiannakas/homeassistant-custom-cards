@@ -507,6 +507,73 @@ const CONFIG = { entity: WH };
     clean();
   }
 
+  /* ---------- The store estimate is a minimum after a buffer run (1.0.1) ---------- */
+  {
+    const val = (flag) => (flag === "absent" ? {} : { store_estimate_is_minimum: flag });
+    const s = (r, k) => r.querySelector(`[data-s="${k}"]`).textContent.replace(/\s+/g, " ").trim();
+    // The ordinary busy day, with only the water heater's flag changed.
+    const withFlag = (flag, over = {}) => {
+      const b = busy(over);
+      b[WH] = st("auto", { ...b[WH].attributes, ...val(flag) });
+      return b;
+    };
+    const HINT = "After a buffer run the cylinder can be hotter than the estimate, up to 60–65°: test bath water by hand.";
+    // False and absent read exactly as before: "about", no extra sentence.
+    for (const flag of [false, "absent"]) {
+      const c = mount(withFlag(flag));
+      assert.strictEqual(text(c, ".s2"), "Filled 07:00 · about 54° · first cut-out", `flag ${flag}`);
+      const r = open(c);
+      assert.strictEqual(s(r, "filled"), "07:00Filled54°Store, about14 minFirst burn", `flag ${flag}`);
+      assert.strictEqual(s(r, "filledHint"), "Stopped at the first cut-out, in a scheduled run. Hot water used since then is not seen.", `flag ${flag}`);
+      assert(!/or more|at least|buffer run/.test(vis(r) + faceText(c)), `flag ${flag}`);
+      clean();
+    }
+    // True: a floor in the card's own words, in one unbreakable piece, and the bath-water sentence.
+    {
+      const c = mount(withFlag(true));
+      assert.strictEqual(text(c, ".s2"), "Filled 07:00 · 54° or more · first cut-out");
+      const parts = [...c.shadowRoot.querySelectorAll(".s2 .p")].map((n) => n.textContent);
+      assert.deepStrictEqual(parts, ["Filled 07:00", "54° or more", "first cut-out"], "each value is one nowrap piece");
+      assert(!/about/.test(text(c, ".s2")), "no exact-sounding word on the face");
+      const r = open(c);
+      assert.strictEqual(s(r, "filled"), "07:00Filled54°Store, at least14 minFirst burn");
+      assert.strictEqual(s(r, "filledHint"), `Stopped at the first cut-out, in a scheduled run. Hot water used since then is not seen. ${HINT}`);
+      assert(!/undefined|NaN|null/.test(vis(r) + faceText(c)), "no broken text");
+      // The flag turns on and off with the next state, in place.
+      c.hass = hassOf(withFlag(false));
+      assert.strictEqual(text(c, ".s2"), "Filled 07:00 · about 54° · first cut-out");
+      assert.strictEqual(s(r, "filled"), "07:00Filled54°Store, about14 minFirst burn");
+      assert(!s(r, "filledHint").includes("buffer run"));
+      c.hass = hassOf(withFlag(true));
+      assert.strictEqual(text(c, ".s2"), "Filled 07:00 · 54° or more · first cut-out");
+      clean();
+    }
+    // A string "true" counts, anything else (a string "false", a number) does not.
+    for (const [flag, min] of [["true", true], ["false", false], [1, false], [null, false], ["yes", false]]) {
+      const c = mount(withFlag(flag));
+      assert.strictEqual(/or more/.test(text(c, ".s2")), min, `flag ${JSON.stringify(flag)}`);
+      clean();
+    }
+    // A flag with no store figure says nothing about a temperature: dash, no sentence, no stray words.
+    {
+      const c = mount(withFlag(true, { "sensor.roomstat_hot_water_last_reheat": st(iso(-210), { kind: "anchor", stop_reason: "cut_out", runs: [] }) }));
+      assert.strictEqual(text(c, ".s2"), "Filled 07:00 · first cut-out");
+      const r = open(c);
+      assert(!s(r, "filledHint").includes("buffer run"));
+      assert(!/undefined|NaN|null/.test(vis(r) + faceText(c)));
+      clean();
+    }
+    // No reheat yet, flag on: the empty-day wording is untouched.
+    {
+      const eb = empty();
+      eb[WH] = st("auto", { ...eb[WH].attributes, store_estimate_is_minimum: true });
+      const c = mount(eb);
+      assert.strictEqual(text(c, ".s2"), "No reheat yet");
+      assert.strictEqual(s(open(c), "filledHint"), "No reheat yet.");
+      clean();
+    }
+  }
+
   /* ---------- Sheet content ---------- */
   {
     const c = mount(busy());

@@ -16,7 +16,7 @@
  * entities do not give. A missing value reads "–". See cards/hot-water-card/README.md.
  */
 
-const HWC_VERSION = "1.0.0";
+const HWC_VERSION = "1.0.1";
 const HWC_TAG = "hot-water-card";
 
 // How often the minutes of a running run and the age of the pipe sensors are worked out again.
@@ -288,11 +288,13 @@ function model(hass, cfg, now) {
   const lastMs = ts(a.last_reheat_at);
   const lastS = sa("last_reheat");
   const store = num(lastS.store_estimate_c);
+  // After a buffer run the cylinder can be hotter than the estimate: it is then a floor, never an exact figure.
+  const storeMin = a.store_estimate_is_minimum === true || a.store_estimate_is_minimum === "true";
   const stop = str(a.last_reheat_stop_reason);
   const lastParts =
     lastMs === null
       ? ["No reheat yet"]
-      : [`Filled ${T.when(lastMs, now)}`, store === null ? null : `about ${fmt(Math.round(store))}°`, stop ? (STOP[stop] || [human(stop).toLowerCase()])[0] : null];
+      : [`Filled ${T.when(lastMs, now)}`, store === null ? null : storeMin ? `${fmt(Math.round(store))}° or more` : `about ${fmt(Math.round(store))}°`, stop ? (STOP[stop] || [human(stop).toLowerCase()])[0] : null];
 
   // ---- Header lines ----
   const nextMs = ts(a.next_run_at);
@@ -372,7 +374,7 @@ function model(hass, cfg, now) {
     link, phase, running, fullCycle, color, icon, worst, warnings,
     l1: joinParts(l1), l2: joinParts(l2), fill: running && fillPct !== null && link === "ok" ? fillPct : null,
     loads, share, ov, stats, buttons,
-    sheet: sheetModel(hass, cfg, T, now, { a, S, sv, sn, sa, lastMs, store, stop, kind, warnings, fallback, phase, ov, pounds, savedKwh, link }),
+    sheet: sheetModel(hass, cfg, T, now, { a, S, sv, sn, sa, lastMs, store, storeMin, stop, kind, warnings, fallback, phase, ov, pounds, savedKwh, link }),
   };
 }
 
@@ -422,14 +424,15 @@ function sheetModel(hass, cfg, T, now, x) {
   // Hot water tab
   const filled = [
     tile(x.lastMs === null ? "–" : T.when(x.lastMs, now), "Filled"),
-    tile(stored, "Store, about"),
+    tile(stored, x.storeMin ? "Store, at least" : "Store, about"),
     tile(firstBurn === null ? "–" : mins(firstBurn), "First burn"),
   ];
   const lastKind = KIND[str(a.last_reheat_kind)];
   const filledHint =
     x.lastMs === null
       ? "No reheat yet."
-      : `${x.stop ? (STOP[x.stop] ? esc(STOP[x.stop][1]).replace("first cut-out", "<b>first cut-out</b>") : esc(`Stopped: ${human(x.stop).toLowerCase()}`)) : "Filled"}${lastKind ? `, ${esc(lastKind[1])}` : ""}. Hot water used since then is not seen.`;
+      : `${x.stop ? (STOP[x.stop] ? esc(STOP[x.stop][1]).replace("first cut-out", "<b>first cut-out</b>") : esc(`Stopped: ${human(x.stop).toLowerCase()}`)) : "Filled"}${lastKind ? `, ${esc(lastKind[1])}` : ""}. Hot water used since then is not seen.${
+        x.storeMin && x.store !== null ? " After a buffer run the cylinder can be hotter than the estimate, up to 60–65°: test bath water by hand." : ""}`;
   const ovTiles = [
     tile(shortN(sn("overlay_cut_outs")), "Cut-outs avoided"),
     tile(shortN(sn("overlay_starts")), "Starts avoided"),

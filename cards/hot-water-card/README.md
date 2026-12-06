@@ -22,6 +22,10 @@ at the foot of every tab, **Heat now** and **Full cycle**. Each asks first.
     flame lit and move with the clock.
   - Line two: `Filled 07:00 · about 54° · first cut-out`, or `No reheat yet`; while a run is going,
     how full the cylinder is and where it stops (a full cycle says to test the bath by hand).
+    After a buffer run (hot water switched on to help a room's boiler cycling) the store can be
+    hotter than its estimate, so the line reads `Filled 07:00 · 54° or more · first cut-out` until the
+    next ordinary reheat (the water heater's `store_estimate_is_minimum` attribute). It never shows a
+    minimum as an exact temperature.
 - **Warnings:** a red banner for what needs you (the boiler did not fire, Tado is not taking
   commands, the controller stalled, no reheat for 12 hours, silent pipe sensors) and an amber one for
   what can wait (the weekly full cycle is overdue, running on fixed timers). One plain sentence each.
@@ -38,6 +42,8 @@ at the foot of every tab, **Heat now** and **Full cycle**. Each asks first.
 - **Hot water:** when the cylinder was last filled, the store's estimate and the first burn, how it
   stopped (and that hot water used since then is not seen), the overlay's tallies and its last
   verdict as a sentence.
+  While the store estimate is a minimum its tile reads "Store, at least" and the note adds: after a
+  buffer run the cylinder can be hotter than the estimate, up to 60–65°: test bath water by hand.
 - **Gas:** hot water gas, all gas and the saving today (kWh and pence, or pounds from £1) with this
   week's saving; the **gas meter box**; the last reading and the last measured interval.
   Type the meter's digits and tap **Save**: the card refuses an empty or non-numeric reading, one
