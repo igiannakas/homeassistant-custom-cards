@@ -28,6 +28,7 @@ first in a confirmation dialog.
 | [Bin day](cards/bin-day-card/README.md) | Which bins go out, from a collections calendar: "Take the bins out tonight" the evening before, "Bins to be collected today" on the day, each bin in its own colour, and a Done on each alert. |
 | [Heating schedule](cards/heating-schedule-card/README.md) | Every room's heating day as a 24-hour bar in the mode colours, with now, what's next and Resume; tap a room to drag its times, pick the rooms and days, and save to the Scheduler integration. |
 | [Hot water](cards/hot-water-card/README.md) | The Roomstat hot water controller: what it is doing and when it last filled, warnings, how much of today the boiler spent condensing (rooms, hot water, together), whether hot water joining a room's heat-up helped, and a sheet with the gas meter box and Heat now / Full cycle, which ask first. |
+| [Insights](cards/insights-card/README.md) | Rows that each answer one question: a status colour, the answer as the title, one sentence and a small drawing (bars, chips, week columns with a "usual" line), from Jinja templates in the config and long-term statistics; tap a row to open a view or an entity. |
 
 Related: the Tado X room card (`custom:tadox-room-card`) ships with the
 [Tado X Proxy integration](https://github.com/igiannakas/ha-tadox-proxy), because it reads
@@ -68,6 +69,7 @@ Taken from a live dashboard at phone width, light theme. A few show example valu
   </tr>
   <tr>
     <td valign="top" width="50%"><a href="cards/hot-water-card/README.md"><b>Hot water</b></a><br><img src="docs/screenshots/hot-water-card.png" alt="Hot water" width="384"></td>
+    <td valign="top" width="50%"><a href="cards/insights-card/README.md"><b>Insights</b></a><br><img src="docs/screenshots/insights-card.png" alt="Insights" width="384"></td>
   </tr>
 </table>
 
