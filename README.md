@@ -27,6 +27,7 @@ first in a confirmation dialog.
 | [Aircon](cards/aircon-card/README.md) | An IR-controlled aircon driven by scripts: what it is doing, Heat / Cool setting tiles with an Off that always sends, room readings, and its automations as pills that ask first, and whether what it depends on is connected. |
 | [Bin day](cards/bin-day-card/README.md) | Which bins go out, from a collections calendar: "Take the bins out tonight" the evening before, "Bins to be collected today" on the day, each bin in its own colour, and a Done on each alert. |
 | [Heating schedule](cards/heating-schedule-card/README.md) | Every room's heating day as a 24-hour bar in the mode colours, with now, what's next and Resume; tap a room to drag its times, pick the rooms and days, and save to the Scheduler integration. |
+| [Hot water](cards/hot-water-card/README.md) | The Roomstat hot water controller: what it is doing and when it last filled, warnings, how much of today the boiler spent condensing (rooms, hot water, together), whether hot water joining a room's heat-up helped, and a sheet with the gas meter box and Heat now / Full cycle, which ask first. |
 
 Related: the Tado X room card (`custom:tadox-room-card`) ships with the
 [Tado X Proxy integration](https://github.com/igiannakas/ha-tadox-proxy), because it reads
@@ -64,6 +65,9 @@ Taken from a live dashboard at phone width, light theme. A few show example valu
   <tr>
     <td valign="top" width="50%"><a href="cards/bin-day-card/README.md"><b>Bin day</b></a><br><img src="docs/screenshots/bin-day-card.png" alt="Bin day" width="384"></td>
     <td valign="top" width="50%"><a href="cards/aircon-card/README.md"><b>Aircon</b></a><br><img src="docs/screenshots/aircon-card.png" alt="Aircon" width="384"></td>
+  </tr>
+  <tr>
+    <td valign="top" width="50%"><a href="cards/hot-water-card/README.md"><b>Hot water</b></a><br><img src="docs/screenshots/hot-water-card.png" alt="Hot water" width="384"></td>
   </tr>
 </table>
 
