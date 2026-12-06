@@ -13,11 +13,14 @@
  * one row while every name fits – with the tighter phone spacing if that is what it takes –
  * and only then wrap into balanced rows. With `boiler`, a line under the label row says what
  * the boiler is doing ("Boiler firing · Hot water · 65° → 57°"), read from sensors that work
- * it out in Home Assistant.
+ * it out in Home Assistant. With `hot_water` (1.7.0) the `status: activity` line also says
+ * when the hot water cylinder is heating ("Heating · Living Room, Hot water", or "Heating ·
+ * Hot water" on its own; under a lock "Summer · heating locked · Hot water heating"), read
+ * from one entity and a list of states that mean "heating"; `status: mode` is unchanged.
  * See cards/climate-modes-card/README.md for every option.
  */
 
-const CMC_VERSION = "1.6.0";
+const CMC_VERSION = "1.7.0";
 const CMC_TAG = "climate-modes-card";
 
 const NAMED = ["red", "pink", "purple", "deep-purple", "indigo", "blue", "light-blue", "cyan", "teal", "green", "light-green",
@@ -156,26 +159,55 @@ function confirmDialog({ title, icon, color: col, text, confirmLabel }) {
   });
 }
 
-/* What the heating is doing: locked (e.g. summer mode), rooms calling for heat, or idle. The
-   text comes in parts (a list inside a part is joined with commas): the line wraps only
-   between them. */
+/* The hot water cylinder (optional `hot_water`: { entity, name, state }): is it heating, and what
+   the line calls it. `state` is one state or a list (a comma-separated string works too, as the
+   editor's text field gives one); default on / heat / heating. YAML turns a bare `on` into true,
+   so a boolean reads as on / off. A missing entity, or one that is unavailable or unknown, is
+   simply not heating – never an error. Returns null when the card has no hot water entity. */
+const HW_NAME = "Hot water";
+const HW_STATES = ["on", "heat", "heating"];
+function hotWater(hass, hw) {
+  if (!hw || typeof hw !== "object" || typeof hw.entity !== "string" || !hw.entity) return null;
+  const name = String(hw.name ?? "").trim() || HW_NAME;
+  const want = list(hw.state)
+    .map((v) => (v === true ? "on" : v === false ? "off" : String(v)))
+    .flatMap((v) => v.split(","))
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+  const now = String(hass.states[hw.entity]?.state ?? "").toLowerCase();
+  return { name, on: !NOTHING.includes(now) && (want.length ? want : HW_STATES).includes(now) };
+}
+
+/* What the heating is doing: locked (e.g. summer mode), rooms and / or the hot water calling for
+   heat, or idle. The text comes in parts (a list inside a part is joined with commas): the line
+   wraps only between them. `shown` is what the line already names, which the boiler line doesn't
+   repeat. */
 function activity(hass, cfg) {
   const lock = cfg.lock;
+  const hw = hotWater(hass, cfg.hot_water);
   if (lock?.entity && hass.states[lock.entity]?.state === "on") {
-    // Grey by default: a lock (summer mode) is an off state, not a warning.
+    // Grey by default: a lock (summer mode) is an off state, not a warning. Hot water still
+    // heats in summer – that is normal, so it is one more part and the lock keeps its colour.
     const text = String(lock.text || "Locked");
-    return { kind: "locked", parts: text.split(/\s+·\s+/), icon: lock.icon || cfg.icon, color: color(lock.color || "grey") };
+    const parts = text.split(/\s+·\s+/);
+    if (hw?.on) parts.push(`${hw.name} heating`);
+    return { kind: "locked", parts, shown: hw?.on ? [hw.name] : [], icon: lock.icon || cfg.icon, color: color(lock.color || "grey") };
   }
   const calling = list(cfg.thermostats).filter((id) => hass.states[id]?.attributes?.hvac_action === "heating");
-  if (calling.length) {
-    const names = calling.map((id) => cfg.names?.[id] || String(hass.states[id]?.attributes?.friendly_name || id).replace(/\s+thermostat$/i, ""));
+  if (calling.length || hw?.on) {
+    const rooms = calling.map((id) => cfg.names?.[id] || String(hass.states[id]?.attributes?.friendly_name || id).replace(/\s+thermostat$/i, ""));
+    const names = hw?.on ? [...rooms, hw.name] : rooms;
+    // The short form counts the rooms and keeps the hot water by name ("1 room, hot water"); with
+    // only the hot water there is nothing shorter than its name.
+    const shortWater = hw?.name === HW_NAME ? "hot water" : hw?.name;
+    const count = `${calling.length} room${calling.length > 1 ? "s" : ""}`;
     return {
-      kind: "heating", parts: ["Heating", names],
-      short: ["Heating", `${calling.length} room${calling.length > 1 ? "s" : ""}`],
+      kind: "heating", parts: ["Heating", names], shown: names,
+      ...(calling.length ? { short: ["Heating", hw?.on ? [count, shortWater] : count] } : {}),
       icon: cfg.icon, color: color(cfg.icon_color || "orange"),
     };
   }
-  return { kind: "idle", parts: ["Idle"], icon: cfg.icon, color: GREY };
+  return { kind: "idle", parts: ["Idle"], shown: [], icon: cfg.icon, color: GREY };
 }
 
 /* The boiler line (optional `boiler`): what the burner is doing, worked out in Home Assistant
@@ -416,6 +448,45 @@ function inkSchedule(host, selector, extra) {
   });
 }
 
+/* The visual editor's texts. */
+const LABELS = {
+  title: "Title",
+  icon: "Icon",
+  icon_color: "Icon colour (default: the active mode's colour, grey when none)",
+  thermostats: "Thermostats (a mode is active when all share its preset)",
+  switch: "Switch in the label row (optional)",
+  switch_name: "Switch label (default Automatic)",
+  switch_tap_action: "Switch tap (default: toggle)",
+  header_tap_action: "Header tap – icon, title and status (optional, e.g. open the climate view)",
+  status: "Label row shows",
+  modes: "Modes",
+  entity: "Boiler status (firing / paused / starting / idle, or on / off)",
+  calling: "What is calling (e.g. Hot water, Living Room)",
+  flow: "Flow temperature",
+  return: "Return temperature",
+  short_cycling: "Short cycling (on / off)",
+  stale_minutes: "Show the temperatures' age after (default 15 min)",
+};
+const HELPERS = {
+  modes: "One entry per tile: name, icon, color, preset (or active: {entity, state} / {attribute, state}) and tap_action.",
+  switch: "Shown after the title, e.g. summer mode or an automatic-aircon automation. Teal when on unless switch_color is set.",
+  switch_tap_action: "Add confirmation: {title, text} in YAML to ask first.",
+  lock: "With activity: {entity, text, icon, color} – e.g. summer mode: Summer · heating locked (grey unless color is set).",
+  entity: "Adds a line under the title: Boiler firing · Hot water · 65° → 57°. Leave empty for no boiler line.",
+  calling: "A comma-separated list, or None. Rooms the label row already names are not repeated.",
+  flow: "Shown while the boiler fires or pauses, as flow → return.",
+};
+const HW_LABELS = {
+  entity: "Hot water entity (on while the cylinder heats)",
+  name: "Name (default Hot water)",
+  state: "States that mean heating (default on, heat, heating)",
+};
+const HW_HELPERS = {
+  entity: "With status: activity, adds Hot water to the label row: Heating · Living Room, Hot water. A binary sensor, a water heater, a switch or a helper. Leave empty for none.",
+  name: "How the line names it, e.g. Cylinder. Also what the boiler line leaves out, so use the same word as the boiler's calling list.",
+  state: "One state, or a comma-separated list (in YAML a list). Unavailable and unknown never count.",
+};
+
 class ClimateModesCard extends HTMLElement {
   static getStubConfig() {
     return { title: "Heating", icon: "mdi:radiator", thermostats: [], modes: [] };
@@ -451,37 +522,20 @@ class ClimateModesCard extends HTMLElement {
           { name: "short_cycling", selector: { entity: { domain: "binary_sensor" } } },
           { name: "stale_minutes", selector: { number: { min: 1, max: 120, step: 1, mode: "box", unit_of_measurement: "min" } } },
         ] },
+        { type: "expandable", name: "hot_water", title: "Hot water (optional)", icon: "mdi:water-thermometer", schema: [
+          { name: "entity", section: "hot_water", selector: { entity: { domain: ["binary_sensor", "sensor", "water_heater", "switch", "input_boolean"] } } },
+          { type: "grid", name: "", schema: [
+            { name: "name", section: "hot_water", selector: { text: {} } },
+            { name: "state", section: "hot_water", selector: { text: {} } },
+          ] },
+        ] },
         { name: "modes", selector: { object: {} } },
       ],
+      // The hot water section reuses the boiler's field name `entity`, so it is told apart by its marker.
       computeLabel: (s) =>
-        ({
-          title: "Title",
-          icon: "Icon",
-          icon_color: "Icon colour (default: the active mode's colour, grey when none)",
-          thermostats: "Thermostats (a mode is active when all share its preset)",
-          switch: "Switch in the label row (optional)",
-          switch_name: "Switch label (default Automatic)",
-          switch_tap_action: "Switch tap (default: toggle)",
-          header_tap_action: "Header tap – icon, title and status (optional, e.g. open the climate view)",
-          status: "Label row shows",
-          modes: "Modes",
-          entity: "Boiler status (firing / paused / starting / idle, or on / off)",
-          calling: "What is calling (e.g. Hot water, Living Room)",
-          flow: "Flow temperature",
-          return: "Return temperature",
-          short_cycling: "Short cycling (on / off)",
-          stale_minutes: "Show the temperatures' age after (default 15 min)",
-        })[s.name] ?? s.name,
+        (s.section === "hot_water" ? HW_LABELS : LABELS)[s.name] ?? s.name,
       computeHelper: (s) =>
-        ({
-          modes: "One entry per tile: name, icon, color, preset (or active: {entity, state} / {attribute, state}) and tap_action.",
-          switch: "Shown after the title, e.g. summer mode or an automatic-aircon automation. Teal when on unless switch_color is set.",
-          switch_tap_action: "Add confirmation: {title, text} in YAML to ask first.",
-          lock: "With activity: {entity, text, icon, color} – e.g. summer mode: Summer · heating locked (grey unless color is set).",
-          entity: "Adds a line under the title: Boiler firing · Hot water · 65° → 57°. Leave empty for no boiler line.",
-          calling: "A comma-separated list, or None. Rooms the label row already names are not repeated.",
-          flow: "Shown while the boiler fires or pauses, as flow → return.",
-        })[s.name],
+        (s.section === "hot_water" ? HW_HELPERS : HELPERS)[s.name],
     };
   }
 
@@ -588,7 +642,8 @@ class ClimateModesCard extends HTMLElement {
   _renderBoiler() {
     const row = this.shadowRoot.querySelector(".boiler");
     if (!row) return;
-    const heating = this._status?.kind === "heating" && Array.isArray(this._status.parts[1]) ? this._status.parts[1] : [];
+    // What the label row already names (rooms, the hot water), so the line doesn't repeat it.
+    const heating = this._status?.shown || [];
     const b = boilerLine(this._hass, this._config.boiler, heating);
     const q = (s) => row.querySelector(s);
     const text = (n, t) => n.textContent !== t && (n.textContent = t);

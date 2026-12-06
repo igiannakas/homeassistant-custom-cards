@@ -571,6 +571,248 @@ const cfg = {
     for (const k of ["entity", "calling", "flow", "return", "short_cycling", "stale_minutes"]) assert(bform.computeLabel({ name: k }) !== k, `${k} labelled`);
   }
 
+  // Hot water (optional `hot_water`, 1.7.0): the activity line also says when the cylinder heats.
+  {
+    const HW = { entity: "binary_sensor.roomstat_hot_water_calling" };
+    const B = { entity: "sensor.boiler_status", calling: "sensor.boiler_calling", flow: "sensor.boiler_flow_temperature",
+      return: "sensor.boiler_return_temperature" };
+    const base = { ...cfg, title: "Heating controls", status: "activity", switch: "input_boolean.summer", switch_name: "Summer",
+      lock: { entity: "input_boolean.summer", text: "Summer · heating locked", icon: "mdi:weather-sunny" } };
+    const NAMES = ["Living Room Thermostat", "Master Bedroom Thermostat", "Second Bedroom Thermostat", "Study Thermostat"];
+    // actions: hvac_action per thermostat; hw: [state] or undefined (entity missing).
+    const world = ({ actions = ["idle", "idle", "idle", "idle"], hw, hwId = HW.entity, summer = "off", boiler = {} } = {}) => {
+      const h = hass(Array(4).fill("comfort"), { "input_boolean.summer": summer });
+      TH.forEach((id, i) => { h.states[id].attributes.hvac_action = actions[i]; h.states[id].attributes.friendly_name = NAMES[i]; });
+      if (hw !== undefined) h.states[hwId] = { entity_id: hwId, state: hw, attributes: {} };
+      const fresh = new Date(Date.now() - 60000).toISOString();
+      const put = (id, v) => (h.states[id] = { entity_id: id, state: String(v), attributes: {}, last_updated: fresh });
+      if (boiler.status !== undefined) put(B.entity, boiler.status);
+      if (boiler.calling !== undefined) put(B.calling, boiler.calling);
+      if (boiler.flow !== undefined) put(B.flow, boiler.flow);
+      if (boiler.ret !== undefined) put(B.return, boiler.ret);
+      return h;
+    };
+    const mk = (config, h) => {
+      const c = document.createElement("climate-modes-card");
+      document.body.appendChild(c);
+      c.setConfig(config);
+      c.hass = h;
+      return c;
+    };
+    const said = (c) => text(c.shadowRoot.querySelector(".status"));
+    // What is on screen of the boiler line: hidden parts (and the dot that goes with them) left out.
+    const shown = (n) => (n.nodeType === 3 ? n.textContent : n.hidden ? "" : [...n.childNodes].map(shown).join(""));
+    const boilerOf = (c) => shown(c.shadowRoot.querySelector(".boiler")).replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    const rooms = ["heating", "idle", "idle", "idle"];
+
+    // 1. Rooms and hot water: hot water is last, in the same names part (it wraps like a room).
+    const c1 = mk({ ...base, hot_water: HW }, world({ actions: ["heating", "idle", "idle", "heating"], hw: "on" }));
+    assert.strictEqual(said(c1), "Heating · Living Room, Study, Hot water");
+    assert.strictEqual(c1.shadowRoot.querySelector(".status").innerHTML,
+      '<span class="p">Heating</span>&nbsp;· <span class="p">Living Room</span>, <span class="p">Study</span>, <span class="p">Hot water</span>');
+    assert(c1.shadowRoot.querySelector(".label > ha-icon").style.color.includes("--orange-color"), "heating colour");
+    assert.strictEqual(c1.shadowRoot.querySelector(".label").dataset.activity, "heating");
+    // 2. Only the hot water: heating, in the heating colour; no room is named.
+    const c2 = mk({ ...base, hot_water: HW }, world({ hw: "on" }));
+    assert.strictEqual(said(c2), "Heating · Hot water");
+    assert.strictEqual(c2.shadowRoot.querySelector(".label").dataset.activity, "heating");
+    assert(c2.shadowRoot.querySelector(".label > ha-icon").style.color.includes("--orange-color"));
+    assert.strictEqual(c2.shadowRoot.querySelector(".label > ha-icon").getAttribute("icon"), "mdi:radiator");
+    // 3. Not heating, missing, unavailable, unknown: exactly as today.
+    for (const [hw, rm, want] of [["off", rooms, "Heating · Living Room"], ["off", [], "Idle"], [undefined, [], "Idle"],
+      ["unavailable", [], "Idle"], ["unknown", [], "Idle"], ["unavailable", rooms, "Heating · Living Room"], ["", [], "Idle"]]) {
+      const c = mk({ ...base, hot_water: HW }, world({ actions: rm.length ? rm : undefined, hw }));
+      assert.strictEqual(said(c), want, `hot water ${JSON.stringify(hw)} → ${want}`);
+      assert(!/hot water/i.test(said(c)));
+      c.remove();
+    }
+    // A hot_water block without an entity, or not an object, is no hot water and no error.
+    for (const bad of [{}, { entity: "" }, { entity: 7 }, "binary_sensor.x", null, [], { name: "Cylinder", state: "on" }]) {
+      const c = mk({ ...base, hot_water: bad }, world({ hw: "on" }));
+      assert.strictEqual(said(c), "Idle", `ignored: ${JSON.stringify(bad)}`);
+      c.remove();
+    }
+    // A config without hot_water, and one whose entity is missing, render byte for byte alike.
+    for (const actions of [rooms, ["idle", "idle", "idle", "idle"]]) {
+      const plain = mk(base, world({ actions, hw: "on" }));
+      const none = mk({ ...base, hot_water: HW }, world({ actions }));
+      assert.strictEqual(none.shadowRoot.innerHTML, plain.shadowRoot.innerHTML, "no hot water heating: the card is as before");
+      plain.remove();
+      none.remove();
+    }
+    const mode = mk({ ...cfg, hot_water: HW }, world({ hw: "on" }));
+    const mode0 = mk(cfg, world({ hw: "on" }));
+    assert.strictEqual(mode.shadowRoot.innerHTML, mode0.shadowRoot.innerHTML, "status: mode (default) ignores hot_water");
+    assert.strictEqual(said(mode), "All rooms · Day");
+    const modeBoiler = mk({ ...cfg, hot_water: HW, boiler: B }, world({ hw: "on", boiler: { status: "firing", calling: "Hot water", flow: 65, ret: 57 } }));
+    assert.strictEqual(boilerOf(modeBoiler), "Boiler firing · Hot water · 65° → 57°", "status: mode keeps the boiler's own name");
+
+    // Custom name, escaped; the default when blank.
+    assert.strictEqual(said(mk({ ...base, hot_water: { ...HW, name: "Cylinder" } }, world({ actions: rooms, hw: "on" }))), "Heating · Living Room, Cylinder");
+    assert.strictEqual(said(mk({ ...base, hot_water: { ...HW, name: "  " } }, world({ hw: "on" }))), "Heating · Hot water");
+    const evil = mk({ ...base, hot_water: { ...HW, name: '<img src=x onerror="alert(1)">&"\'' } }, world({ actions: rooms, hw: "on" }));
+    assert(!evil.shadowRoot.querySelector(".status img"), "a hostile name is text, not markup");
+    assert.strictEqual(said(evil), `Heating · Living Room, <img src=x onerror="alert(1)">&"'`);
+    assert(evil.shadowRoot.querySelector(".status").innerHTML.includes("&lt;img src=x onerror=\"alert(1)\"&gt;&amp;"));
+    const evilLocked = mk({ ...base, hot_water: { ...HW, name: "<b>x</b>" } }, world({ hw: "on", summer: "on" }));
+    assert(!evilLocked.shadowRoot.querySelector(".status b"), "escaped in the locked line too");
+
+    // Custom states: one, a list, a comma list, a boolean (YAML turns a bare `on` into true), and the default.
+    const heatWith = (state, hw) => said(mk({ ...base, hot_water: { ...HW, ...(state === undefined ? {} : { state }) } }, world({ hw })));
+    assert.strictEqual(heatWith("heating", "heating"), "Heating · Hot water");
+    assert.strictEqual(heatWith("heating", "on"), "Idle", "a custom state replaces the defaults");
+    assert.strictEqual(heatWith(["firing", "pump_on"], "pump_on"), "Heating · Hot water");
+    assert.strictEqual(heatWith(["firing", "pump_on"], "firing"), "Heating · Hot water");
+    assert.strictEqual(heatWith(["firing", "pump_on"], "off"), "Idle");
+    assert.strictEqual(heatWith("firing, pump_on", "pump_on"), "Heating · Hot water", "a comma list from the editor's text field");
+    assert.strictEqual(heatWith("Firing", "FIRING"), "Heating · Hot water", "case-insensitive");
+    assert.strictEqual(heatWith(true, "on"), "Heating · Hot water", "YAML `state: on` is true");
+    assert.strictEqual(heatWith(false, "off"), "Heating · Hot water");
+    assert.strictEqual(heatWith(undefined, "heat"), "Heating · Hot water", "default: heat (a water heater)");
+    assert.strictEqual(heatWith(undefined, "heating"), "Heating · Hot water", "default: heating");
+    assert.strictEqual(heatWith(undefined, "on"), "Heating · Hot water");
+    assert.strictEqual(heatWith(undefined, "eco"), "Idle", "a water heater in eco is not heating");
+    assert.strictEqual(heatWith([], "on"), "Heating · Hot water", "an empty list is the default");
+    assert.strictEqual(heatWith("unavailable", "unavailable"), "Idle", "unavailable never counts");
+    assert.strictEqual(heatWith(["unknown"], "unknown"), "Idle");
+
+    // 4. The short form (used when the full line doesn't fit): rooms are counted, the hot water kept.
+    const squeeze = (c, W = 100, scroll = 300) => {
+      const status = c.shadowRoot.querySelector(".status");
+      def(status, "clientWidth", W);
+      def(status, "scrollWidth", scroll);
+      c.hass = c._hass;
+      return status;
+    };
+    const s1 = mk({ ...base, hot_water: HW }, world({ actions: ["heating", "idle", "idle", "heating"], hw: "on" }));
+    assert.strictEqual(said(s1), "Heating · Living Room, Study, Hot water", "fits: names");
+    squeeze(s1);
+    assert.strictEqual(said(s1), "Heating · 2 rooms, hot water");
+    const s2 = mk({ ...base, hot_water: HW }, world({ actions: rooms, hw: "on" }));
+    squeeze(s2);
+    assert.strictEqual(said(s2), "Heating · 1 room, hot water");
+    assert.strictEqual(s2.shadowRoot.querySelector(".status").innerHTML,
+      '<span class="p">Heating</span>&nbsp;· <span class="p">1 room</span>, <span class="p">hot water</span>', "the two stay separate unbreakable parts");
+    const s3 = mk({ ...base, hot_water: HW }, world({ hw: "on" }));
+    squeeze(s3);
+    assert.strictEqual(said(s3), "Heating · Hot water", "hot water alone has no shorter form");
+    const s4 = mk({ ...base, hot_water: { ...HW, name: "Cylinder" } }, world({ actions: rooms, hw: "on" }));
+    squeeze(s4);
+    assert.strictEqual(said(s4), "Heating · 1 room, Cylinder", "a name of your own is kept as written");
+    const s5 = mk({ ...base, hot_water: HW }, world({ actions: ["heating", "heating", "idle", "idle"] }));
+    squeeze(s5);
+    assert.strictEqual(said(s5), "Heating · 2 rooms", "no hot water: the short form is as before");
+    // The short form follows the hot water as it comes and goes while the line is tight.
+    const s6 = mk({ ...base, hot_water: HW }, world({ actions: rooms, hw: "off" }));
+    squeeze(s6);
+    assert.strictEqual(said(s6), "Heating · 1 room");
+    s6.hass = world({ actions: rooms, hw: "on" });
+    assert.strictEqual(said(s6), "Heating · 1 room, hot water");
+    s6.hass = world({ actions: rooms, hw: "off" });
+    assert.strictEqual(said(s6), "Heating · 1 room");
+
+    // 5. A lock: one more part; the lock's icon and colour stay.
+    const lk = mk({ ...base, hot_water: HW }, world({ actions: rooms, hw: "on", summer: "on" }));
+    assert.strictEqual(said(lk), "Summer · heating locked · Hot water heating");
+    assert.strictEqual(lk.shadowRoot.querySelector(".status").innerHTML,
+      '<span class="p">Summer</span>&nbsp;· <span class="p">heating locked</span>&nbsp;· <span class="p">Hot water heating</span>');
+    assert.strictEqual(lk.shadowRoot.querySelector(".label > ha-icon").getAttribute("icon"), "mdi:weather-sunny");
+    assert(lk.shadowRoot.querySelector(".label > ha-icon").style.color.includes("--grey-color"), "grey stays");
+    assert.strictEqual(lk.shadowRoot.querySelector(".label").dataset.activity, "locked");
+    assert.strictEqual(said(mk({ ...base, hot_water: { ...HW, name: "Cylinder" } }, world({ hw: "on", summer: "on" }))),
+      "Summer · heating locked · Cylinder heating");
+    assert.strictEqual(said(mk({ ...base, hot_water: HW }, world({ hw: "off", summer: "on" }))), "Summer · heating locked");
+    assert.strictEqual(said(mk({ ...base, hot_water: HW }, world({ summer: "on" }))), "Summer · heating locked", "entity missing");
+    assert.strictEqual(said(mk({ ...base, hot_water: HW }, world({ hw: "unavailable", summer: "on" }))), "Summer · heating locked");
+    const lc2 = mk({ ...base, lock: { ...base.lock, color: "amber" }, hot_water: HW }, world({ hw: "on", summer: "on" }));
+    assert(lc2.shadowRoot.querySelector(".label > ha-icon").style.color.includes("--amber-color"), "the lock's own colour stays");
+
+    // 7. The boiler line doesn't repeat what the label row says.
+    const firing = { status: "firing", flow: 65, ret: 57 };
+    const b1 = mk({ ...base, hot_water: HW, boiler: B }, world({ actions: rooms, hw: "on", boiler: { ...firing, calling: "Hot water, Living Room" } }));
+    assert.strictEqual(said(b1), "Heating · Living Room, Hot water");
+    assert.strictEqual(boilerOf(b1), "Boiler firing · 65° → 57°", "both names are on the label row: not repeated");
+    const b2 = mk({ ...base, hot_water: HW, boiler: B }, world({ hw: "on", boiler: { ...firing, calling: "Hot water" } }));
+    assert.strictEqual(boilerOf(b2), "Boiler firing · 65° → 57°", "hot water only: not repeated");
+    const b3 = mk({ ...base, hot_water: HW, boiler: B }, world({ actions: rooms, hw: "on", boiler: { ...firing, calling: "hot water, Living Room, Hallway" } }));
+    assert.strictEqual(boilerOf(b3), "Boiler firing · Hallway · 65° → 57°", "another caller is still shown (case-insensitive match)");
+    const b4 = mk({ ...base, hot_water: HW, boiler: B }, world({ hw: "on", summer: "on", boiler: { ...firing, calling: "Hot water" } }));
+    assert.strictEqual(said(b4), "Summer · heating locked · Hot water heating");
+    assert.strictEqual(boilerOf(b4), "Boiler firing · 65° → 57°", "locked: the label row says Hot water heating, so the line doesn't");
+    const b5 = mk({ ...base, hot_water: HW, boiler: B }, world({ hw: "on", summer: "on", boiler: { ...firing, calling: "Hot water, Study" } }));
+    assert.strictEqual(boilerOf(b5), "Boiler firing · Study · 65° → 57°", "locked: other callers still shown");
+    const b6 = mk({ ...base, hot_water: HW, boiler: B }, world({ hw: "off", summer: "on", boiler: { ...firing, calling: "Hot water" } }));
+    assert.strictEqual(boilerOf(b6), "Boiler firing · Hot water · 65° → 57°", "locked, hot water not heating on our entity: the boiler's word stays (as before)");
+    const b7 = mk({ ...base, boiler: B }, world({ hw: "on", boiler: { ...firing, calling: "Hot water" } }));
+    assert.strictEqual(boilerOf(b7), "Boiler firing · Hot water · 65° → 57°", "no hot_water config: as before");
+    const b8 = mk({ ...base, hot_water: { ...HW, name: "Cylinder" }, boiler: B }, world({ hw: "on", boiler: { ...firing, calling: "Hot water" } }));
+    assert.strictEqual(boilerOf(b8), "Boiler firing · Hot water · 65° → 57°", "a different name on the label row: the boiler's own word stays");
+    // The dedupe follows the hot water as it comes and goes, in place.
+    const b9 = mk({ ...base, hot_water: HW, boiler: B }, world({ hw: "off", boiler: { ...firing, calling: "Hot water" } }));
+    assert.strictEqual(said(b9), "Idle");
+    assert.strictEqual(boilerOf(b9), "Boiler firing · Hot water · 65° → 57°");
+    b9.hass = world({ hw: "on", boiler: { ...firing, calling: "Hot water" } });
+    assert.strictEqual(boilerOf(b9), "Boiler firing · 65° → 57°");
+    b9.hass = world({ hw: "off", boiler: { ...firing, calling: "Hot water" } });
+    assert.strictEqual(boilerOf(b9), "Boiler firing · Hot water · 65° → 57°");
+
+    // 8. Re-render only when something changed: the hot water entity alone moves the line, in place.
+    const r8 = mk({ ...base, hot_water: HW }, world({ actions: rooms, hw: "off" }));
+    const st8 = r8.shadowRoot.querySelector(".status");
+    let writes = 0;
+    const origSet = Object.getOwnPropertyDescriptor(window.Element.prototype, "innerHTML");
+    Object.defineProperty(st8, "innerHTML", { configurable: true, get() { return origSet.get.call(this); }, set(v) { writes++; origSet.set.call(this, v); } });
+    r8.hass = world({ actions: rooms, hw: "off" });
+    r8.hass = world({ actions: rooms, hw: "unavailable" });
+    assert.strictEqual(writes, 0, "same line: not written again");
+    r8.hass = world({ actions: rooms, hw: "on" });
+    assert.strictEqual(writes, 1, "the hot water alone changed: one write");
+    assert.strictEqual(r8.shadowRoot.querySelector(".status"), st8, "same node");
+    assert.strictEqual(text(st8), "Heating · Living Room, Hot water");
+    r8.hass = world({ actions: rooms, hw: "on" });
+    r8.hass = world({ actions: rooms, hw: "heat" });
+    assert.strictEqual(writes, 1, "another state that still means heating: nothing written");
+    r8.hass = world({ actions: rooms, hw: "off" });
+    assert.strictEqual(writes, 2);
+    assert.strictEqual(text(st8), "Heating · Living Room");
+
+    // 10. No new tap target: the line follows the header's action, as before.
+    const t10 = mk({ ...base, hot_water: HW, header_tap_action: { action: "navigate", navigation_path: "/lovelace/heat" } }, world({ actions: rooms, hw: "on" }));
+    const sl = t10.shadowRoot.querySelector(".status");
+    assert(sl.classList.contains("tap"));
+    assert.strictEqual(sl.querySelectorAll("button, [role=button], [data-e], a").length, 0, "the hot water part is plain text");
+    const t10b = mk({ ...base, hot_water: HW }, world({ actions: rooms, hw: "on" }));
+    t10b.shadowRoot.querySelector(".status").click();
+    await tick();
+    eq(calls.splice(0), [], "without a header action the status line does nothing");
+
+    // 9. The editor: an optional Hot water section next to the Boiler one, with its own texts.
+    const form = Card.getConfigForm();
+    const names = form.schema.map((x) => x.name);
+    assert.strictEqual(names.indexOf("hot_water"), names.indexOf("boiler") + 1, "right after the Boiler block");
+    const hsec = form.schema.find((x) => x.name === "hot_water");
+    assert.strictEqual(hsec.type, "expandable");
+    assert.strictEqual(hsec.title, "Hot water (optional)");
+    const flat = (sch) => sch.flatMap((x) => (x.schema ? flat(x.schema) : [x]));
+    const hf = flat(hsec.schema);
+    eq(hf.map((x) => x.name), ["entity", "name", "state"]);
+    eq(hf[0].selector.entity.domain, ["binary_sensor", "sensor", "water_heater", "switch", "input_boolean"]);
+    assert(hf[1].selector.text && hf[2].selector.text);
+    for (const f of hf) {
+      assert(form.computeLabel(f) !== f.name, `${f.name} labelled`);
+      assert(form.computeHelper(f), `${f.name} has a helper`);
+    }
+    assert(/hot water/i.test(form.computeLabel(hf[0])) && !/boiler/i.test(form.computeLabel(hf[0])), "its entity is not labelled as the boiler's");
+    const bsec = flat(form.schema.find((x) => x.name === "boiler").schema).find((x) => x.name === "entity");
+    assert(/boiler/i.test(form.computeLabel(bsec)), "the boiler's entity keeps its own label");
+    assert(/boiler/i.test(form.computeHelper(bsec)));
+    // setConfig is as tolerant as for the boiler: nothing about hot_water can throw.
+    for (const bad of [{}, "x", 7, null, []]) {
+      const c = document.createElement("climate-modes-card");
+      c.setConfig({ ...base, hot_water: bad });
+    }
+  }
+
   console.log("ALL CLIMATE-MODES TESTS PASSED");
   process.exit(0);
 })().catch((e) => {

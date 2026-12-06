@@ -23,6 +23,20 @@
   or your `lock` text and icon while a lock such as summer mode is on ("Summer ·
   heating locked", grey unless the lock has a `color`). The tiles below still show
   the mode.
+- With `hot_water` (needs `status: activity`), the same line also says when **the hot water
+  cylinder is heating**, as one more name in the list:
+  - rooms and hot water: "Heating · Living Room, Hot water" (hot water is always last, and wraps
+    like a room name);
+  - only the hot water: "Heating · Hot water" (the same orange as heating rooms);
+  - when the names don't fit on one line the rooms are counted and the hot water kept:
+    "Heating · 2 rooms, hot water" ("Heating · Hot water" has nothing shorter);
+  - under a `lock` (summer mode) it is one more part: "Summer · heating locked · Hot water heating".
+    The lock keeps its icon and grey: hot water in summer is normal, not an alert;
+  - not heating, or the entity missing, unavailable or unknown: nothing is added and nothing
+    is shown as an error. `status: mode` (the default, "All rooms · Day") is unchanged.
+  - The entity can be a binary sensor, a water heater, a switch or a helper. It counts as heating
+    in the states `on`, `heat` or `heating`; set `state` (one state or a list) for anything else.
+    It is plain text on the line: no extra tap target (the line follows `header_tap_action`).
 - The line under the title is never cut off: it wraps, and only between its parts
   ("All rooms" and "Night" each stay whole).
 - Optionally, with `boiler`, a **boiler line** under the title and its summary says what the
@@ -40,6 +54,10 @@
     left out. If neither reading has changed for `stale_minutes` (default 15) their age follows
     ("· 23 min ago"). A missing reading is a dash; a status sensor that is unavailable reads
     "Boiler sensor offline".
+  - With `hot_water`, the name the label row already shows is not repeated either: "Heating ·
+    Living Room, Hot water" over "Boiler firing · 65° → 57°", and under a lock "Summer · heating
+    locked · Hot water heating" over the same. Use the same word in `hot_water.name` as in the
+    boiler's calling list (default "Hot water"), or the boiler line keeps its own.
   - Every value opens its own sensor's more-info (with `header_tap_action`, the line follows
     the header link instead). It starts on the title's line, uses the full card width (not the
     switch's column) and wraps only between its parts. Without `boiler` the card is exactly as
@@ -128,6 +146,11 @@ boiler:
   flow: sensor.boiler_flow_temperature
   return: sensor.boiler_return_temperature
   short_cycling: binary_sensor.boiler_short_cycling
+status: activity
+hot_water:
+  entity: binary_sensor.roomstat_hot_water_calling
+  name: Hot water          # optional, default "Hot water"
+  state: "on"              # optional: a state or a list of states that mean heating; default on, heat, heating
 ```
 
 Cooling example (entity + state modes and a switch in the label row):
@@ -160,10 +183,11 @@ modes:
 | `header_tap_action` | Makes the label row a link: the icon (which gets a filled circle), the title and the status line all run it, e.g. `{ action: navigate, navigation_path: /lovelace/climate }`. The switch keeps its own action. (`icon_tap_action` is the older name.) |
 | `switch_tap_action` | What tapping the switch does instead of toggling, e.g. `{ action: toggle, confirmation: { title: Summer mode } }` to ask first. |
 | `boiler` | Optional boiler line: `{ entity, calling, flow, return, short_cycling, stale_minutes }`. Only `entity` (the status sensor) is required; leave out what you don't have. |
+| `hot_water` | Optional, with `status: activity`: `{ entity, name, state }`. While `entity` is in one of `state` (default `on`, `heat`, `heating`; a state, a list or a comma-separated string) the line adds `name` (default `Hot water`): "Heating · Living Room, Hot water", "Heating · Hot water", or "· Hot water heating" after a lock's text. A missing, unavailable or unknown entity adds nothing. Ignored with `status: mode`. |
 | `modes[].name`, `icon`, `color` | The tile. Use the colour's meaning: orange for heat, blue for cooling, grey for Off / Away. |
 | `modes[].preset` | Active when every thermostat has this preset. |
 | `modes[].active` | `{ entity, state }` – active when the entity is in that state (one value or a list). |
 | `modes[].tap_action` | What a tap does (see above). |
 
-In the visual editor the modes are edited as YAML; the boiler has its own section with entity
-pickers.
+In the visual editor the modes are edited as YAML; the boiler and the hot water each have their
+own optional section (entity pickers, and the hot water's name and states).
