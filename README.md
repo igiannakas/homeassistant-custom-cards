@@ -29,6 +29,7 @@ first in a confirmation dialog.
 | [Heating schedule](cards/heating-schedule-card/README.md) | Every room's heating day as a 24-hour bar in the mode colours, with now, what's next and Resume; tap a room to drag its times, pick the rooms and days, and save to the Scheduler integration. |
 | [Hot water](cards/hot-water-card/README.md) | The Roomstat hot water controller: what it is doing and when it last filled, warnings, how much of today the boiler spent condensing (rooms, hot water, together), whether hot water joining a room's heat-up helped, and a sheet with the gas meter box and Heat now (Stop while a run is on) / Full cycle, which ask first. |
 | [Insights](cards/insights-card/README.md) | Rows that each answer one question: a status colour, the answer as the title, one sentence and a small drawing (bars, chips, week columns with a "usual" line), from Jinja templates in the config and long-term statistics; tap a row to open a view or an entity. |
+| [Action](cards/action-card/README.md) | One row that runs a script or any other action, shaped like a one-row Mushroom template card (texts, icon and colour may be templates); with `confirmation` it asks first in the set's confirm dialog, and taps that can't be meant (a double tap, a tap just after a visibility swap) are ignored. |
 
 Related: the Tado X room card (`custom:tadox-room-card`) ships with the
 [Tado X Proxy integration](https://github.com/igiannakas/ha-tadox-proxy), because it reads
