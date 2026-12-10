@@ -41,6 +41,7 @@ function empty(over = {}) {
     "input_number.gas_meter_reading": st("0.0", { min: 0, max: 999999, step: 0.001 }),
     "button.roomstat_hot_water_now": st("unknown"),
     "button.roomstat_hot_water_full_cycle_now": st("unknown"),
+    "button.roomstat_hot_water_stop": st("unknown"),
     "sensor.kitchen_boiler_temperature_lp_wakes": st("363.0", {}, { last_reported: iso(-1.5) }),
     ...over,
   };
@@ -156,6 +157,7 @@ const CONFIG = { entity: WH };
     bad({ meter_entity: "sensor.x" }, /must be a input_number entity/);
     bad({ now_button: "button" }, /not an entity id/);
     bad({ full_cycle_button: "switch.x" }, /must be a button entity/);
+    bad({ stop_button: "script.x" }, /must be a button entity/);
     bad({ pipe_entity: "light.x" }, /must be a sensor entity/);
     bad({ entities: [] }, /map of name/);
     bad({ entities: { nothing: "sensor.x" } }, /unknown name "nothing"/);
@@ -167,6 +169,7 @@ const CONFIG = { entity: WH };
     assert.strictEqual(d.meter, "input_number.gas_meter_reading");
     assert.strictEqual(d.nowButton, "button.roomstat_hot_water_now");
     assert.strictEqual(d.fullButton, "button.roomstat_hot_water_full_cycle_now");
+    assert.strictEqual(d.stopButton, "button.roomstat_hot_water_stop");
     assert.strictEqual(d.pipes, "sensor.kitchen_boiler_temperature_lp_wakes");
     assert.strictEqual(d.e.starts, "sensor.roomstat_boiler_starts_today");
     assert.strictEqual(d.e.gas_meter, "sensor.roomstat_gas_meter");
@@ -486,7 +489,7 @@ const CONFIG = { entity: WH };
     tabs[2].click();
     c.hass = hassOf(busy({ [BOILER("starts_today")]: st(10) }));
     assert.deepStrictEqual(panels(), [false, false, true]);
-    assert.strictEqual(r.querySelectorAll(".foot button").length, 2);
+    assert.strictEqual(r.querySelectorAll(".foot button:not([hidden])").length, 2);
     // ✕, Escape, backdrop (after the guard).
     r.querySelector(".x").click();
     assert(!sheetHost(), "✕ closes");
@@ -808,6 +811,141 @@ const CONFIG = { entity: WH };
     dialog().shadowRoot.querySelector("button.confirm").click();
     await after();
     assert.strictEqual(calls.length, 1, "it was confirmed, and the press is the controller's to refuse");
+    clean();
+  }
+
+  /* ---------- Stop while a run is on ---------- */
+  {
+    // Roomstat 2.28.7: a buffer run the owner wants to end ("Where's the stop?").
+    const running = (attrs = {}, over = {}) =>
+      busy(wh({ phase: "buffer_trial", run_kind: "buffer", run_started: iso(-4), run_first_burn_started_at: iso(-4), run_can_stop: true, ...attrs }, over));
+    const c = mount(running());
+    const r = open(c);
+    const stop = r.querySelector('[data-a="stop"]');
+    const now = r.querySelector('[data-a="now"]');
+    const full = r.querySelector('[data-a="full"]');
+    const shows = () => [stop, now, full].filter((b) => !b.hidden).map((b) => b.textContent.trim());
+    t.eq(shows(), ["Stop", "Full cycle"], "Stop in Heat now's place");
+    assert(!stop.disabled && !full.disabled);
+    assert.strictEqual(stop.compareDocumentPosition(full) & window.Node.DOCUMENT_POSITION_FOLLOWING, window.Node.DOCUMENT_POSITION_FOLLOWING, "Stop first");
+    assert(stop.classList.contains("stop") && !stop.classList.contains("cta"), "not the orange go button");
+    const css = [...r.querySelectorAll("style")].map((x) => x.textContent).join("\n");
+    assert(/\.buttons button\.stop \{ color: #fff; background: var\(--red-color, #f44336\); \}/.test(css), "filled in red");
+    assert(/\.buttons button\[hidden\] \{ display: none; \}/.test(css), "a hidden action takes no room");
+    assert(r.querySelector(".note").hidden);
+    // Only a real true shows it; anything else is the foot as it always was.
+    for (const [label, states] of [
+      ["the string \"true\"", running({ run_can_stop: "true" })],
+      ["false", running({ run_can_stop: false })],
+      ["missing (an older Roomstat)", busy(wh({ phase: "buffer_trial", run_kind: "buffer", run_started: iso(-4) }))],
+      ["the stop button unavailable", running({}, { "button.roomstat_hot_water_stop": st("unavailable") })],
+      ["the water heater unavailable", { ...running(), [WH]: st("unavailable", { ...running()[WH].attributes }) }],
+    ]) {
+      c.hass = hassOf(states);
+      t.eq(shows(), ["Heat now", "Full cycle"], label);
+      assert(stop.disabled, `${label}: Stop disabled too`);
+    }
+    const gone = running();
+    delete gone["button.roomstat_hot_water_stop"];
+    c.hass = hassOf(gone);
+    t.eq(shows(), ["Heat now", "Full cycle"], "the stop button missing");
+    // Back to a run that can be stopped; the swap keeps the keyboard where it was.
+    c.hass = hassOf(busy());
+    now.focus();
+    assert.strictEqual(r.activeElement, now);
+    c.hass = hassOf(running());
+    t.eq(shows(), ["Stop", "Full cycle"]);
+    assert.strictEqual(r.activeElement, stop, "focus moves to the button in its place");
+    c.hass = hassOf(running({ run_can_stop: false, phase: "idle" }));
+    t.eq(shows(), ["Heat now", "Full cycle"], "Heat now back when it turns false");
+    assert.strictEqual(r.activeElement, now);
+    c.hass = hassOf(running());
+    // A Heat now button gone while Stop stands in its place says nothing about it.
+    c.hass = hassOf(running({}, { "button.roomstat_hot_water_now": st("unavailable") }));
+    assert(r.querySelector(".note").hidden, "no reason for a button that is not shown");
+    c.hass = hassOf(running());
+
+    // Stop asks first, in red; Cancel presses nothing.
+    stop.click();
+    let dr = dialog().shadowRoot;
+    assert.strictEqual(dr.querySelector(".title").textContent, "Stop hot water");
+    assert.strictEqual(dr.querySelector(".text").textContent, "Ends this run now. The next scheduled run comes at its usual time; press Heat now if you need hot water before then.");
+    assert.strictEqual(dr.querySelector("button.confirm").textContent.trim(), "Stop");
+    assert.strictEqual(dr.querySelector(".title").previousElementSibling.querySelector("ha-icon").getAttribute("icon"), "mdi:stop-circle-outline");
+    assert(/--red-color/.test(dr.querySelector("button.confirm").getAttribute("style")), "the confirmation is red");
+    load.assertCancel(dr, "stop");
+    dr.querySelector(".dismiss").click();
+    await after();
+    assert.strictEqual(calls.length, 0, "Cancel presses nothing");
+    // Confirm: one button.press on the stop button.
+    stop.click();
+    dialog().shadowRoot.querySelector("button.confirm").click();
+    await after();
+    t.eq(calls, [["button", "press", { entity_id: "button.roomstat_hot_water_stop" }, undefined, false]]);
+    assert.strictEqual(r.querySelector(".note").textContent, "Asked hot water to stop.");
+    assert(!r.querySelector(".note").classList.contains("bad"));
+    calls.length = 0;
+
+    // The swap waits while a question is open: no Heat now under the finger mid-confirmation.
+    stop.click();
+    c.hass = hassOf(running({ run_can_stop: false, phase: "idle" }));
+    t.eq(shows(), ["Stop", "Full cycle"], "held while asking");
+    dialog().shadowRoot.querySelector(".dismiss").click();
+    await after();
+    t.eq(shows(), ["Heat now", "Full cycle"], "swapped once the question is closed");
+    full.click();
+    c.hass = hassOf(running());
+    t.eq(shows(), ["Heat now", "Full cycle"], "the other way too");
+    dialog().shadowRoot.querySelector(".dismiss").click();
+    await after();
+    t.eq(shows(), ["Stop", "Full cycle"]);
+    // A run that ended while Stop was being confirmed: nothing pressed, and said.
+    stop.click();
+    c.hass = hassOf(running({ run_can_stop: false, phase: "idle" }));
+    dialog().shadowRoot.querySelector("button.confirm").click();
+    await after();
+    assert.strictEqual(calls.length, 0, "nothing left to stop");
+    assert.strictEqual(r.querySelector(".note").textContent, "Not stopped: the run had already ended.");
+    t.eq(shows(), ["Heat now", "Full cycle"]);
+
+    // A full cycle: its own words.
+    c.hass = hassOf(running({ phase: "full_cycle", run_kind: "manual", run_full_cycle: true }));
+    stop.click();
+    assert.strictEqual(dialog().shadowRoot.querySelector(".text").textContent, "Ends the full cycle now. It stays pending, and the next scheduled run will be the full cycle.");
+    dialog().shadowRoot.querySelector(".dismiss").click();
+    await after();
+
+    // A refusal's reason is shown in the sheet and as a notification.
+    hassOf.fail = "Hot water run not stopped: a hand-back is already on its way";
+    t.events.length = 0;
+    stop.click();
+    dialog().shadowRoot.querySelector("button.confirm").click();
+    await after();
+    assert.strictEqual(r.querySelector(".note").textContent, "Couldn't stop hot water: Hot water run not stopped: a hand-back is already on its way");
+    assert(r.querySelector(".note").classList.contains("bad"));
+    assert(t.events.some(([k, m]) => k === "notification" && /^Couldn't stop hot water: Hot water run not stopped/.test(m)));
+    clean();
+
+    // A custom stop_button: shown by that entity, pressed on it.
+    const c2 = mount(running(), { ...CONFIG, stop_button: "button.my_stop" });
+    const r2 = open(c2);
+    assert(r2.querySelector('[data-a="stop"]').hidden, "the configured entity does not exist yet");
+    c2.hass = hassOf(running({}, { "button.my_stop": st("unknown") }));
+    assert(!r2.querySelector('[data-a="stop"]').hidden);
+    r2.querySelector('[data-a="stop"]').click();
+    dialog().shadowRoot.querySelector("button.confirm").click();
+    await after();
+    t.eq(calls, [["button", "press", { entity_id: "button.my_stop" }, undefined, false]]);
+    clean();
+
+    // An older Roomstat (no run_can_stop): exactly the old foot, mid-run too.
+    const c3 = mount(busy(wh({ phase: "heating", run_kind: "anchor", run_started: iso(-5) })));
+    const r3 = open(c3);
+    assert(r3.querySelector('[data-a="stop"]').hidden && !r3.querySelector('[data-a="now"]').hidden);
+    r3.querySelector('[data-a="now"]').click();
+    assert.strictEqual(dialog().shadowRoot.querySelector(".title").textContent, "Hot water now");
+    dialog().shadowRoot.querySelector(".dismiss").click();
+    await after();
     clean();
   }
 

@@ -10,7 +10,8 @@ whether hot water joining a room's heat-up helped, and four numbers for the day.
 </p>
 
 Tap anywhere on the card for a sheet with three tabs (**Hot water**, **Gas**, **Controller**) and,
-at the foot of every tab, **Heat now** and **Full cycle**. Each asks first.
+at the foot of every tab, **Heat now** (**Stop** while a run is on) and **Full cycle**. Each asks
+first.
 
 ## The face
 
@@ -56,6 +57,14 @@ at the foot of every tab, **Heat now** and **Full cycle**. Each asks first.
   stops at the first cut-out; "Full cycle now": heats to 59–60°, takes about an hour, test the bath
   water by hand) and then presses the configured button. While hot water is Off, on Vacation or off
   in the Tado app they are disabled, with the reason under them.
+- **Stop:** while a run of Roomstat's own can be stopped (the water heater's `run_can_stop` is
+  `true`, Roomstat 2.28.7 or later), Stop, in red, takes Heat now's place. It asks first ("Ends this
+  run now. The next scheduled run comes at its usual time; press Heat now if you need hot water
+  before then."; for a full cycle, that it stays pending and the next scheduled run will be it) and
+  then presses `stop_button`, which hands hot water back to Tado. A refusal from Roomstat is shown
+  with its reason. Heat from the Tado app, a hand-back on its way, Off, Vacation or an older Roomstat
+  without the attribute: no Stop, the foot is Heat now and Full cycle as before. The foot doesn't
+  change while a confirmation is open, and a run that ended meanwhile is not pressed.
 
 "This week" comes from the saving sensor's `week_kwh` / `week_pounds` attributes, so the card makes
 no statistics calls. Without them the line is left out.
@@ -74,6 +83,7 @@ entity: water_heater.roomstat_hot_water
 | `meter_entity` | no | `input_number.gas_meter_reading` | The helper the meter box writes to. |
 | `now_button` | no | `button.roomstat_hot_water_now` | Pressed by **Heat now**. |
 | `full_cycle_button` | no | `button.roomstat_hot_water_full_cycle_now` | Pressed by **Full cycle**. |
+| `stop_button` | no | `button.roomstat_hot_water_stop` | Pressed by **Stop**; Stop is shown only while it exists and is not unavailable. |
 | `pipe_entity` | no | `sensor.kitchen_boiler_temperature_lp_wakes` | A pipe sensor; its last report gives "Pipe sensors – 2 min ago". |
 | `entities` | no | derived | Overrides, a map of name: entity id (below). |
 

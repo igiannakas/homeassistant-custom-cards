@@ -7461,7 +7461,7 @@ async function registerHomeStatusCard() {
 registerHomeStatusCard();
 })();
 
-/* ===== hot-water-card 1.0.1 ===== */
+/* ===== hot-water-card 1.1.0 ===== */
 (() => {
 /*
  * Hot water card – https://github.com/igiannakas/homeassistant-custom-cards
@@ -7474,14 +7474,14 @@ registerHomeStatusCard();
  *     together), the last overlay verdict (did joining a room's heat-up help?) and four numbers
  *     (starts, cut-outs, hot water gas, saved today);
  *   - one tap anywhere on the face opens a sheet with three tabs – Hot water, Gas (with a box for
- *     typing the gas meter reading) and Controller – and, at the foot of every tab, Heat now and
- *     Full cycle, each asking first.
+ *     typing the gas meter reading) and Controller – and, at the foot of every tab, Heat now (Stop
+ *     while a run of Roomstat's own is on) and Full cycle, each asking first.
  *
  * Every figure comes from an entity or attribute that exists; nothing is worked out that the
  * entities do not give. A missing value reads "–". See cards/hot-water-card/README.md.
  */
 
-const HWC_VERSION = "1.0.1";
+const HWC_VERSION = "1.1.0";
 const HWC_TAG = "hot-water-card";
 
 // How often the minutes of a running run and the age of the pipe sensors are worked out again.
@@ -7637,6 +7637,7 @@ function normalise(config) {
     meter: pick("meter_entity", "input_number", "input_number.gas_meter_reading"),
     nowButton: pick("now_button", "button", "button.roomstat_hot_water_now"),
     fullButton: pick("full_cycle_button", "button", "button.roomstat_hot_water_full_cycle_now"),
+    stopButton: pick("stop_button", "button", "button.roomstat_hot_water_stop"),
     pipes: pick("pipe_entity", "sensor", "sensor.kitchen_boiler_temperature_lp_wakes"),
     e,
   };
@@ -7830,9 +7831,13 @@ function model(hass, cfg, now) {
   // ---- The buttons ----
   const gone = (id) => !S[id] || S[id].state === "unavailable";
   const why = link !== "ok" ? "Hot water is not available." : OFF_PHASES.includes(phase) ? WHY_NOT[phase] : null;
+  // Stop takes Heat now's place only while Roomstat says its own run can be stopped (a real true:
+  // an older Roomstat has no such attribute, and then the foot is as it always was).
+  const canStop = link === "ok" && a.run_can_stop === true && !gone(cfg.stopButton);
   const buttons = {
     now: { disabled: !!why || gone(cfg.nowButton), why: why || (gone(cfg.nowButton) ? "The Hot water now button is not available." : null) },
     full: { disabled: !!why || gone(cfg.fullButton), why: why || (gone(cfg.fullButton) ? "The Full cycle now button is not available." : null) },
+    stop: { shown: canStop, disabled: !canStop, why: null },
   };
 
   return {
@@ -8058,7 +8063,7 @@ function confirmDialog({ title, icon, color, text, confirmLabel }) {
   });
 }
 
-/* The two actions at the foot of the sheet, and what asking first says. */
+/* The actions at the foot of the sheet, and what asking first says. A text may depend on the run. */
 const ACTIONS = {
   now: {
     title: "Hot water now", icon: "mdi:water-boiler", label: "Heat now", sheetIcon: "mdi:water-boiler",
@@ -8069,6 +8074,14 @@ const ACTIONS = {
     title: "Full cycle now", icon: "mdi:water-thermometer", label: "Run full cycle", sheetIcon: "mdi:water-thermometer",
     text: "Heats the cylinder to 59–60°, which takes about an hour. Test the bath water by hand before the baby's bath.",
     done: "Asked for a full cycle.", failed: "Couldn't start the full cycle",
+  },
+  stop: {
+    title: "Stop hot water", icon: "mdi:stop-circle-outline", label: "Stop", sheetIcon: "mdi:stop-circle-outline", color: RED,
+    text: (m) =>
+      m.fullCycle
+        ? "Ends the full cycle now. It stays pending, and the next scheduled run will be the full cycle."
+        : "Ends this run now. The next scheduled run comes at its usual time; press Heat now if you need hot water before then.",
+    done: "Asked hot water to stop.", failed: "Couldn't stop hot water",
   },
 };
 
@@ -8214,6 +8227,11 @@ const SHEET_CSS = `
   .buttons button.cta { color: #fff; background: ${ORANGE}; }
   .buttons button.cta .glyph { background: rgba(255,255,255,.2); }
   .buttons button.cta .glyph ha-icon { color: #fff; }
+  /* Stop, in Heat now's place while a run is on: filled like it, in red (a stop, not a go). */
+  .buttons button.stop { color: #fff; background: ${RED}; }
+  .buttons button.stop .glyph { background: rgba(255,255,255,.2); }
+  .buttons button.stop .glyph ha-icon { color: #fff; }
+  .buttons button[hidden] { display: none; }
   .buttons button.act .glyph { background: ${tint(ORANGE, 20)}; }
   .buttons button.act .glyph ha-icon { color: ${ORANGE}; }
   .buttons button { white-space: nowrap; }
@@ -8303,6 +8321,7 @@ class HotWaterCard extends HTMLElement {
         { type: "grid", name: "", schema: [
           { name: "now_button", selector: { entity: { domain: "button" } } },
           { name: "full_cycle_button", selector: { entity: { domain: "button" } } },
+          { name: "stop_button", selector: { entity: { domain: "button" } } },
         ] },
         { name: "pipe_entity", selector: { entity: { domain: "sensor" } } },
         { name: "entities", selector: { object: {} } },
@@ -8314,6 +8333,7 @@ class HotWaterCard extends HTMLElement {
           meter_entity: "Gas meter reading helper",
           now_button: "Hot water now button",
           full_cycle_button: "Full cycle now button",
+          stop_button: "Stop button",
           pipe_entity: "A pipe sensor (shows how long ago it reported)",
           entities: "Other sensors",
         })[s.name] ?? s.name,
@@ -8519,7 +8539,8 @@ class HotWaterCard extends HTMLElement {
           </div>
         </div>
         <div class="foot"><div class="note" data-s="note" role="status" hidden></div>
-          <div class="buttons two"><button class="cta" data-a="now" type="button"><span class="glyph"><ha-icon icon="${ACTIONS.now.sheetIcon}"></ha-icon></span>Heat now</button>
+          <div class="buttons two"><button class="stop" data-a="stop" type="button" hidden><span class="glyph"><ha-icon icon="${ACTIONS.stop.sheetIcon}"></ha-icon></span>Stop</button>
+            <button class="cta" data-a="now" type="button"><span class="glyph"><ha-icon icon="${ACTIONS.now.sheetIcon}"></ha-icon></span>Heat now</button>
             <button class="act" data-a="full" type="button"><span class="glyph"><ha-icon icon="${ACTIONS.full.sheetIcon}"></ha-icon></span>Full cycle</button></div></div>
       </div>`;
     const onKey = (e) => {
@@ -8557,7 +8578,7 @@ class HotWaterCard extends HTMLElement {
     });
     document.addEventListener("keydown", onKey, true);
     document.body.appendChild(host);
-    this._sheet = { host, root, onKey, tab: "hot", openedAt: this._now(), note: "", noteBad: false, meter: "", meterBad: false, saving: false };
+    this._sheet = { host, root, onKey, tab: "hot", openedAt: this._now(), stop: false, note: "", noteBad: false, meter: "", meterBad: false, saving: false };
     this._paintSheet();
     root.querySelector(".x").focus();
   }
@@ -8615,14 +8636,22 @@ class HotWaterCard extends HTMLElement {
     setHtml(d("fullRows"), kvHtml(s.fullRows));
     setHtml(d("ctlRows"), kvHtml(s.ctlRows));
 
-    // The two actions: disabled, with the reason shown, while the service would refuse.
-    for (const k of ["now", "full"]) {
+    // The actions: disabled, with the reason shown, while the service would refuse. Stop stands in
+    // Heat now's place while a run can be stopped; the swap waits while a question is open, so the
+    // foot never changes under the confirmation it was asked from.
+    for (const k of ["now", "full", "stop"]) {
       const b = root.querySelector(`[data-a="${k}"]`);
       const off = m.buttons[k].disabled;
       if (b.disabled !== off) b.disabled = off;
       setAttr(b, "aria-disabled", String(off));
     }
-    const why = m.buttons.now.why || m.buttons.full.why;
+    if (!this._asking) sh.stop = m.buttons.stop.shown;
+    const swap = [[root.querySelector('[data-a="stop"]'), sh.stop], [root.querySelector('[data-a="now"]'), !sh.stop]];
+    const moveFocus = swap.some(([b, shown]) => !shown && !b.hidden && root.activeElement === b);
+    for (const [b, shown] of swap) if (b.hidden === shown) b.hidden = !shown;
+    // The keyboard stays on the foot's first action when it changes under it.
+    if (moveFocus) swap.find(([, shown]) => shown)[0].focus();
+    const why = (sh.stop ? null : m.buttons.now.why) || m.buttons.full.why;
     const note = d("note");
     const text = why || sh.note;
     note.hidden = !text;
@@ -8639,13 +8668,27 @@ class HotWaterCard extends HTMLElement {
     this._asking = true;
     let ok;
     try {
-      ok = await confirmDialog({ title: A.title, icon: A.icon, color: ORANGE, text: A.text, confirmLabel: A.label });
+      const text = typeof A.text === "function" ? A.text(m) : A.text;
+      ok = await confirmDialog({ title: A.title, icon: A.icon, color: A.color || ORANGE, text, confirmLabel: A.label });
     } finally {
       this._asking = false;
     }
+    // A swap held back while the question was open happens now.
+    if (this._sheet) this._paintSheet();
     if (!ok) return;
-    const id = k === "now" ? this._config.nowButton : this._config.fullButton;
+    const id = { now: this._config.nowButton, full: this._config.fullButton, stop: this._config.stopButton }[k];
     const sh = this._sheet;
+    // A run that ended while Stop was being confirmed has nothing left to stop: say so rather than
+    // press a button the controller would refuse. (Heat now and Full cycle still press: the
+    // controller refuses what it must, with its reason.)
+    if (k === "stop" && !this._m?.buttons.stop.shown) {
+      if (sh) {
+        sh.note = "Not stopped: the run had already ended.";
+        sh.noteBad = false;
+        this._paintSheet();
+      }
+      return;
+    }
     try {
       await this._hass.callService("button", "press", { entity_id: id }, undefined, false);
       if (this._sheet === sh && sh) {
@@ -8717,7 +8760,7 @@ async function registerHotWaterCard() {
   window.customCards.push({
     type: HWC_TAG,
     name: "Hot water",
-    description: "The Roomstat hot water controller and boiler statistics: state, last fill, condensing today, the overlay's verdict, gas, and Heat now / Full cycle.",
+    description: "The Roomstat hot water controller and boiler statistics: state, last fill, condensing today, the overlay's verdict, gas, and Heat now (Stop while a run is on) / Full cycle.",
   });
   console.info(`%c HOT-WATER-CARD %c ${HWC_VERSION} `, "background:#ff9800;color:#fff", "");
 }
