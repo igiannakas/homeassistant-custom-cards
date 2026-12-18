@@ -18,7 +18,7 @@ first in a confirmation dialog.
 | [Air quality](cards/air-quality-card/README.md) | Every room's air in one card: status, CO₂ / PM2.5 / VOC, and a red glow when a room needs ventilating. |
 | [Printer status](cards/printer-status-card/README.md) | A Klipper / Moonraker printer: state, power plug and watts, current job with thumbnail and time left (or totals), camera, and the buttons for the state. |
 | [Printer temperatures](cards/printer-temps-card/README.md) | Heaters with target and power (glowing while heating), other temperatures and fans. |
-| [MMU lanes](cards/mmu-lanes-card/README.md) | Happy Hare MMU lanes: loaded or empty, humidity and temperature per lane, drying fans, buffer state. |
+| [MMU lanes](cards/mmu-lanes-card/README.md) | An MMU's lanes – Happy Hare by default, AFC or any other naming with `lane_entities`: loaded or empty, humidity and temperature per lane, drying fans. |
 | [Enclosure filter](cards/enclosure-filter-card/README.md) | Enclosure filter / vent: vent position selector, intake vs exhaust temperature, humidity and VOC. |
 | [Robot vacuum](cards/robot-vacuum-card/README.md) | A robot vacuum (Roborock, or a Matter vacuum such as the DJI ROMO): state, battery, what needs you, the floor map with an instant floor switch, rooms for a room clean, a Cleaning mode tile that opens the mode laid out like the Roborock app, Clean / Auto clean, and the dock's Empty / Wash mop / Dry mop while docked. |
 | [Vacuum maintenance](cards/vacuum-maintenance-card/README.md) | The dock's clean and dirty water tanks up front (red when one needs you), then consumables as % of life left (or hours) and what's due next; Reset after replacing asks first. |

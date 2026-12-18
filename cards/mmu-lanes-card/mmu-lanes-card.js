@@ -1,16 +1,17 @@
 /*
  * MMU lanes card – https://github.com/igiannakas/homeassistant-custom-cards
  *
- * Every lane of a Happy Hare MMU (e.g. an EMU) at a glance: whether filament is
- * loaded (green: good, ready), the lane's humidity (coloured: dry / medium / wet) and
- * temperature, and a fan icon while the lane is drying. The summary under the title counts
- * the loaded lanes. Lane names are never cut: the grid takes as many columns as the measured
- * names allow (fewer on a phone). Tap a reading for its own more-info. Sensors are found
- * from the Moonraker prefix; lanes are counted automatically.
+ * Every lane of a filament changer – a Happy Hare MMU (e.g. an EMU) or an AFC unit – at a
+ * glance: whether filament is loaded (green: good, ready), the lane's humidity (coloured: dry /
+ * medium / wet) and temperature, and a fan icon while the lane is drying. The summary under the
+ * title counts the loaded lanes. Lane names are never cut: the grid takes as many columns as the
+ * measured names allow (fewer on a phone). Tap a reading for its own more-info. Sensors are found
+ * from the Moonraker prefix by Happy Hare's names, or by your own (lane_entities, with
+ * first_lane for changers that number lanes from 1); lanes are counted automatically.
  * See cards/mmu-lanes-card/README.md for every option.
  */
 
-const MLC_VERSION = "1.3.0";
+const MLC_VERSION = "1.4.0";
 const MLC_TAG = "mmu-lanes-card";
 
 const C = {
@@ -29,31 +30,71 @@ const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const num = (v) => (v === null || v === undefined || v === "" || !isFinite(Number(v)) ? null : Number(v));
 
-/* Entity names Happy Hare / Moonraker use, per lane n. */
-function ids(cfg, n) {
-  const p = cfg.prefix;
+/* Lane entities (the same in printer-status-card). Each is an entity id template: {p} is the
+   Moonraker prefix, {u} the MMU unit and {n} the lane's number. The defaults are Happy Hare's
+   names, numbered from 0; lane_entities replaces any of them, e.g. for AFC, which names lanes
+   binary_sensor.<prefix>_lane1_prep … and numbers them from 1 (first_lane: 1). */
+const LANE_ENTITIES = {
+  loaded: "binary_sensor.{p}_mmu_entry_{n}",
+  humidity: "sensor.{p}_unit{u}_env{n}_humidity",
+  temp: "sensor.{p}_unit{u}_env{n}_temp",
+  fan: "sensor.{p}_unit{u}_fan{n}",
+};
+const laneId = (template, p, u, n) => template.replace(/\{([pun])\}/g, (_, k) => String({ p, u, n }[k]));
+const shown = (v) => (typeof v === "string" ? `"${v}"` : JSON.stringify(v) ?? String(v));
+
+/* Check first_lane and lane_entities. Returns the first lane's number and a template for every key
+   (Happy Hare's for a key not given). Throws an Error that says what to fix. */
+function laneSpec(config) {
+  let first = 0;
+  const f = config.first_lane;
+  if (f !== undefined && f !== null && f !== "") {
+    if (!Number.isInteger(f) || f < 0)
+      throw new Error(`first_lane must be a whole number of 0 or more (Happy Hare numbers lanes from 0, AFC from 1), got ${shown(f)}`);
+    first = f;
+  }
+  const templates = { ...LANE_ENTITIES };
+  const le = config.lane_entities;
+  if (le !== undefined && le !== null) {
+    if (typeof le !== "object" || Array.isArray(le))
+      throw new Error("lane_entities must be a map of loaded, humidity, temp and fan to an entity id template, e.g. loaded: binary_sensor.{p}_lane{n}_prep");
+    for (const [k, v] of Object.entries(le)) {
+      if (!Object.hasOwn(LANE_ENTITIES, k)) throw new Error(`lane_entities: unknown key "${k}" (use ${Object.keys(LANE_ENTITIES).join(", ")})`);
+      if (typeof v !== "string" || !v.includes("."))
+        throw new Error(`lane_entities.${k}: ${shown(v)} is not an entity id template (e.g. ${LANE_ENTITIES[k]})`);
+      templates[k] = v.trim();
+    }
+  }
+  return { first, templates };
+}
+
+/* Every entity of lane number n. */
+function ids(cfg, spec, n) {
   const u = cfg.unit ?? 0;
-  return {
-    entry: `binary_sensor.${p}_mmu_entry_${n}`,
-    humidity: `sensor.${p}_unit${u}_env${n}_humidity`,
-    temp: `sensor.${p}_unit${u}_env${n}_temp`,
-    fan: `sensor.${p}_unit${u}_fan${n}`,
-  };
+  return Object.fromEntries(Object.entries(spec.templates).map(([k, t]) => [k, laneId(t, cfg.prefix, u, n)]));
 }
 
-function laneCount(hass, cfg) {
+/* The lanes option, or count up from the first lane while its loaded or humidity sensor exists. */
+function laneCount(hass, cfg, spec) {
   if (cfg.lanes) return Number(cfg.lanes);
-  let n = 0;
-  while (n < 32 && (hass.states[ids(cfg, n).entry] || hass.states[ids(cfg, n).humidity])) n++;
-  return n;
+  let i = 0;
+  while (i < 32) {
+    const e = ids(cfg, spec, spec.first + i);
+    if (!hass.states[e.loaded] && !hass.states[e.humidity]) break;
+    i++;
+  }
+  return i;
 }
 
-function lanes(hass, cfg) {
+/* The lanes in order. n is the lane's number (first_lane, first_lane + 1, …); names are by
+   position, so names[0] is the first lane shown, whatever its number. */
+function lanes(hass, cfg, spec) {
   const [dry, humid] = cfg.humidity_thresholds || [20, 40];
   const names = cfg.names || [];
-  return Array.from({ length: laneCount(hass, cfg) }, (_, n) => {
-    const e = ids(cfg, n);
-    const entry = hass.states[e.entry];
+  return Array.from({ length: laneCount(hass, cfg, spec) }, (_, i) => {
+    const n = spec.first + i;
+    const e = ids(cfg, spec, n);
+    const entry = hass.states[e.loaded];
     const h = num(hass.states[e.humidity]?.state);
     const t = num(hass.states[e.temp]?.state);
     const fan = num(hass.states[e.fan]?.state);
@@ -61,7 +102,7 @@ function lanes(hass, cfg) {
     const tone = h === null ? null : h < dry ? "green" : h < humid ? "amber" : "red";
     return {
       n,
-      name: names[n] || `Lane ${n}`,
+      name: names[i] || `Lane ${n}`,
       loaded: entry ? entry.state === "on" : null,
       h,
       t,
@@ -69,7 +110,7 @@ function lanes(hass, cfg) {
       fan,
       tone,
       ids: e,
-      more: hass.states[e.humidity] ? e.humidity : entry ? e.entry : null,
+      more: hass.states[e.humidity] ? e.humidity : entry ? e.loaded : null,
     };
   });
 }
@@ -233,19 +274,40 @@ class MmuLanesCard extends HTMLElement {
           { name: "prefix", required: true, selector: { text: {} } },
           { name: "title", selector: { text: {} } },
           { name: "unit", selector: { number: { min: 0, max: 7, mode: "box" } } },
+          { name: "first_lane", selector: { number: { min: 0, step: 1, mode: "box" } } },
           { name: "lanes", selector: { number: { min: 1, max: 32, mode: "box" } } },
+          { name: "columns", selector: { number: { min: 1, max: 8, mode: "box" } } },
         ] },
-        { name: "columns", selector: { number: { min: 1, max: 8, mode: "box" } } },
+        { name: "lane_entities", selector: { object: {} } },
         { name: "legend", selector: { boolean: {} } },
       ],
       computeLabel: (s) =>
-        ({ prefix: "Moonraker prefix (e.g. voron)", title: "Title", unit: "MMU unit", lanes: "Lanes (default: all found)", columns: "Columns", legend: "Show legend" })[s.name] ?? s.name,
+        ({
+          prefix: "Moonraker prefix (e.g. voron)",
+          title: "Title",
+          unit: "MMU unit",
+          first_lane: "First lane number (default 0)",
+          lanes: "Lanes (default: all found)",
+          columns: "Columns",
+          lane_entities: "Lane entities (default: Happy Hare's)",
+          legend: "Show legend",
+        })[s.name] ?? s.name,
+      computeHelper: (s) =>
+        ({
+          first_lane: "Happy Hare numbers lanes from 0, AFC from 1.",
+          lane_entities:
+            "Entity ids per lane, with {p} for the prefix, {u} for the unit and {n} for the lane number. Any of loaded, humidity, temp, fan; " +
+            "a key left out keeps Happy Hare's name: binary_sensor.{p}_mmu_entry_{n}, sensor.{p}_unit{u}_env{n}_humidity, " +
+            "sensor.{p}_unit{u}_env{n}_temp, sensor.{p}_unit{u}_fan{n}. AFC, for example: loaded: binary_sensor.{p}_lane{n}_prep.",
+        })[s.name],
     };
   }
 
   setConfig(config) {
     if (!config?.prefix) throw new Error("Set the Moonraker prefix (e.g. voron)");
+    const spec = laneSpec(config);
     this._config = { legend: true, ...config };
+    this._spec = spec;
     this._built = false;
     if (this._hass) this._render();
   }
@@ -278,13 +340,14 @@ class MmuLanesCard extends HTMLElement {
 
   _build() {
     const root = this.shadowRoot || this.attachShadow({ mode: "open" });
-    const ls = lanes(this._hass, this._config);
+    const ls = lanes(this._hass, this._config, this._spec);
     const [dry, humid] = this._config.humidity_thresholds || [20, 40];
+    // data-i is the lane's position in the list, not its number (which starts at first_lane).
     root.innerHTML = `<style>${CSS}</style><ha-card>
       <div class="label"><div class="slot"><ha-icon icon="mdi:tray-full"></ha-icon></div>
         <div class="lt"><div class="t">${esc(this._config.title ?? "MMU lanes")}</div><span class="s"></span></div></div>
       <div class="lanes" style="--cols:${this._maxCols()}">
-        ${ls.map((l) => `<div class="lane" role="button" tabindex="0" data-n="${l.n}"><div class="lh"><span class="ln">${esc(l.name)}</span>
+        ${ls.map((l, i) => `<div class="lane" role="button" tabindex="0" data-i="${i}"><div class="lh"><span class="ln">${esc(l.name)}</span>
           <ha-icon class="dry" icon="mdi:fan" style="display:none"></ha-icon><ha-icon class="sp"></ha-icon></div><div class="lv"></div></div>`).join("")}
       </div>
       ${this._config.legend ? `<div class="legend"><span><ha-icon icon="mdi:circle-slice-8"></ha-icon>loaded</span>
@@ -297,7 +360,7 @@ class MmuLanesCard extends HTMLElement {
     const open = (e) => {
       const v = e.target.closest("[data-e]");
       const lane = e.target.closest(".lane");
-      const id = v ? v.dataset.e : lane && this._lanes[Number(lane.dataset.n)]?.more;
+      const id = v ? v.dataset.e : lane && this._lanes[Number(lane.dataset.i)]?.more;
       if (id) this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: id }, bubbles: true, composed: true }));
     };
     root.querySelector(".lanes").addEventListener("click", open);
@@ -359,7 +422,7 @@ class MmuLanesCard extends HTMLElement {
     if (!this._config || !this._hass) return;
     if (!this._built) this._build();
     const root = this.shadowRoot;
-    const ls = lanes(this._hass, this._config);
+    const ls = lanes(this._hass, this._config, this._spec);
     this._lanes = ls;
     ls.forEach((l, i) => {
       const el = root.querySelectorAll(".lane")[i];
@@ -402,7 +465,7 @@ async function registerMmuLanesCard() {
   window.customCards.push({
     type: MLC_TAG,
     name: "MMU lanes",
-    description: "Happy Hare MMU lanes: filament loaded, humidity and temperature per lane, drying fans.",
+    description: "MMU lanes (Happy Hare, AFC or your own entity names): filament loaded, humidity and temperature per lane, drying fans.",
   });
   console.info(`%c MMU-LANES-CARD %c ${MLC_VERSION} `, "background:#009688;color:#fff", "");
 }

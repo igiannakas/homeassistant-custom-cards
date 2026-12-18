@@ -15,11 +15,13 @@
  * Text is never cut off: names, file names and status lines wrap (status lines only between
  * their parts).
  * `layout: compact` is a one-row summary for an overview page (state, what matters now,
- * a progress bar while printing, live watts); a tap anywhere opens `navigation_path`.
+ * a progress bar while printing, live watts); a tap anywhere opens `navigation_path`. Its
+ * "4 of 8 loaded" counts the MMU's lane sensors: Happy Hare's names by default, or your own
+ * (lane_entities and first_lane, as on the MMU lanes card – e.g. for AFC).
  * See cards/printer-status-card/README.md for every option.
  */
 
-const PSC_VERSION = "1.8.1";
+const PSC_VERSION = "1.9.0";
 const PSC_TAG = "printer-status-card";
 
 const C = {
@@ -62,6 +64,46 @@ function hoursFrom(text) {
   return Math.round(Number(hh?.[1] || 0) + Number(mm?.[1] || 0) / 60);
 }
 
+/* Lane entities (the same in mmu-lanes-card). Each is an entity id template: {p} is the
+   Moonraker prefix, {u} the MMU unit and {n} the lane's number. The defaults are Happy Hare's
+   names, numbered from 0; lane_entities replaces any of them, e.g. for AFC, which names lanes
+   binary_sensor.<prefix>_lane1_prep … and numbers them from 1 (first_lane: 1). This card only
+   counts loaded lanes; the other keys are checked and accepted, so the MMU lanes card's block can
+   be pasted as it is. */
+const LANE_ENTITIES = {
+  loaded: "binary_sensor.{p}_mmu_entry_{n}",
+  humidity: "sensor.{p}_unit{u}_env{n}_humidity",
+  temp: "sensor.{p}_unit{u}_env{n}_temp",
+  fan: "sensor.{p}_unit{u}_fan{n}",
+};
+const laneId = (template, p, u, n) => template.replace(/\{([pun])\}/g, (_, k) => String({ p, u, n }[k]));
+const shown = (v) => (typeof v === "string" ? `"${v}"` : JSON.stringify(v) ?? String(v));
+
+/* Check first_lane and lane_entities. Returns the first lane's number and a template for every key
+   (Happy Hare's for a key not given). Throws an Error that says what to fix. */
+function laneSpec(config) {
+  let first = 0;
+  const f = config.first_lane;
+  if (f !== undefined && f !== null && f !== "") {
+    if (!Number.isInteger(f) || f < 0)
+      throw new Error(`first_lane must be a whole number of 0 or more (Happy Hare numbers lanes from 0, AFC from 1), got ${shown(f)}`);
+    first = f;
+  }
+  const templates = { ...LANE_ENTITIES };
+  const le = config.lane_entities;
+  if (le !== undefined && le !== null) {
+    if (typeof le !== "object" || Array.isArray(le))
+      throw new Error("lane_entities must be a map of loaded, humidity, temp and fan to an entity id template, e.g. loaded: binary_sensor.{p}_lane{n}_prep");
+    for (const [k, v] of Object.entries(le)) {
+      if (!Object.hasOwn(LANE_ENTITIES, k)) throw new Error(`lane_entities: unknown key "${k}" (use ${Object.keys(LANE_ENTITIES).join(", ")})`);
+      if (typeof v !== "string" || !v.includes("."))
+        throw new Error(`lane_entities.${k}: ${shown(v)} is not an entity id template (e.g. ${LANE_ENTITIES[k]})`);
+      templates[k] = v.trim();
+    }
+  }
+  return { first, templates };
+}
+
 const STATES = {
   off: { word: "Off", color: C.grey, icon: "mdi:printer-3d-off" },
   ready: { word: "Ready", color: C.grey, icon: "mdi:printer-3d" },
@@ -77,8 +119,8 @@ const STATES = {
   busy: { word: "Please wait", color: C.grey, icon: "mdi:timer-sand" },
 };
 
-/* Everything the card shows. */
-function model(hass, cfg) {
+/* Everything the card shows. spec: the lane entities (laneSpec). */
+function model(hass, cfg, spec) {
   const p = cfg.prefix || "printer";
   const st = (id) => (id ? hass.states[id] : undefined);
   const s = (key) => st(`sensor.${p}_${key}`)?.state;
@@ -138,9 +180,15 @@ function model(hass, cfg) {
       return d && !isNaN(d) ? clock(d) : "";
     })(),
     chamber: num(st(cfg.chamber_sensor || `sensor.${p}_heater_chamber_temperature`)?.state),
+    // Counted up from the first lane while its loaded sensor exists (at most 32). This card has no
+    // MMU unit option, so {u} is 0.
     lanes: (() => {
       const entries = [];
-      for (let n = 0; n < 32 && hass.states[`binary_sensor.${p}_mmu_entry_${n}`]; n++) entries.push(hass.states[`binary_sensor.${p}_mmu_entry_${n}`]);
+      for (let i = 0; i < 32; i++) {
+        const e = hass.states[laneId(spec.templates.loaded, p, 0, spec.first + i)];
+        if (!e) break;
+        entries.push(e);
+      }
       const known = entries.filter((e) => ["on", "off"].includes(e.state));
       return known.length ? { loaded: known.filter((e) => e.state === "on").length, total: entries.length } : null;
     })(),
@@ -483,7 +531,9 @@ class PrinterStatusCard extends HTMLElement {
           { name: "layout", selector: { select: { mode: "dropdown", options: [
             { value: "full", label: "Full (job, camera, buttons)" }, { value: "compact", label: "Compact (one row for an overview)" }] } } },
           { name: "navigation_path", selector: { text: {} } },
+          { name: "first_lane", selector: { number: { min: 0, step: 1, mode: "box" } } },
         ] },
+        { name: "lane_entities", selector: { object: {} } },
         { name: "power_switch", selector: { entity: { domain: ["switch", "input_boolean"] } } },
         { type: "grid", name: "", schema: [
           { name: "power_sensor", selector: { entity: { domain: "sensor", device_class: "power" } } },
@@ -505,6 +555,8 @@ class PrinterStatusCard extends HTMLElement {
           prefix: "Moonraker prefix (e.g. voron)",
           layout: "Layout",
           navigation_path: "Compact: tap opens (e.g. /lovelace/voron)",
+          first_lane: "Compact: first lane number (default 0)",
+          lane_entities: "Compact: lane entities (default: Happy Hare's)",
           power_switch: "Power plug",
           power_sensor: "Power (W)",
           power_sensor_switch: "Plug the power sensor measures (if upstream)",
@@ -519,6 +571,10 @@ class PrinterStatusCard extends HTMLElement {
       computeHelper: (s) =>
         ({
           prefix: "Finds sensor.<prefix>_current_print_state, _printer_state, _progress, _filename …",
+          first_lane: "For \"4 of 8 loaded\": Happy Hare numbers lanes from 0, AFC from 1.",
+          lane_entities:
+            "For \"4 of 8 loaded\": the loaded sensor per lane, with {p} for the prefix and {n} for the lane number, e.g. loaded: binary_sensor.{p}_lane{n}_prep " +
+            "(default binary_sensor.{p}_mmu_entry_{n}). humidity, temp and fan are accepted too, so the MMU lanes card's block can be pasted as it is.",
           camera_card: "Any card, shown inside this one, e.g. type: custom:frigate-card with your printer camera.",
           power_sensor_switch: "When the watts come from an upstream plug that also feeds other things (e.g. a strip), the watts show whenever it is on – even with the printer off. Default: the power plug.",
         })[s.name],
@@ -527,7 +583,9 @@ class PrinterStatusCard extends HTMLElement {
 
   setConfig(config) {
     if (!config?.prefix) throw new Error("Set the Moonraker prefix (e.g. voron)");
+    const spec = laneSpec(config);
     this._config = { ...config };
+    this._spec = spec;
     this._built = false;
     this._cameraEl = null;
     if (this._hass) this._render();
@@ -713,7 +771,7 @@ class PrinterStatusCard extends HTMLElement {
     if (!this._config || !this._hass) return;
     if (!this._built) this._build();
     const root = this.shadowRoot;
-    const m = model(this._hass, this._config);
+    const m = model(this._hass, this._config, this._spec);
     this._m = m;
     if (this._config.layout === "compact") return this._renderCompact(m);
     const set = (sel, v, html = false) => {

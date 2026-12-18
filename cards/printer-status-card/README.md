@@ -62,9 +62,10 @@ wording as the full card, nothing to operate:
 - The icon in its state colour, "Voron · Printing 62%" (or Ready, Off, Please wait, Error…).
 - Underneath, what matters now: the file name (wraps, no `.gcode`) and "1 h 23 min left ·
   ends 15:42" on its own line while printing, with an 8px progress bar; "file · finished 15:41"
-  when complete; "Chamber 24° · 4 of 8 loaded" when ready (chamber sensor and Happy Hare lane
-  sensors, when they exist); "Today 0.25 kWh" when off; the printer's message otherwise. Lines
-  wrap only between their parts (times in 24-hour en-GB form).
+  when complete; "Chamber 24° · 4 of 8 loaded" when ready (chamber sensor and MMU lane
+  sensors, when they exist – Happy Hare's by default, AFC or any other naming with
+  `lane_entities` and `first_lane`, as on the MMU lanes card); "Today 0.25 kWh" when off; the
+  printer's message otherwise. Lines wrap only between their parts (times in 24-hour en-GB form).
 - Live watts in a pill while the plug is on – or, with `power_sensor_switch`, whenever that
   upstream plug is on (without the glow while the printer itself is off).
 - The icon and the watts stay centred on the text, however many lines it wraps to; padding and
@@ -81,6 +82,19 @@ power_switch: switch.voron
 power_sensor: sensor.tasmota_energy_power_2
 energy_today: sensor.tasmota_energy_today_2
 navigation_path: /lovelace/voron
+```
+
+An AFC printer (e.g. a Snapmaker U1, whose lanes are `binary_sensor.lava_lane1_prep` …):
+
+```yaml
+type: custom:printer-status-card
+layout: compact
+name: U1
+prefix: lava
+chamber_sensor: sensor.lava_cavity_temp
+first_lane: 1
+lane_entities:
+  loaded: binary_sensor.{p}_lane{n}_prep
 ```
 
 ## Configuration
@@ -107,6 +121,8 @@ camera_card:
 | `layout` | `full` (default) or `compact` – one row for an overview page (see above). |
 | `navigation_path` | Compact: where a tap goes, e.g. `/lovelace/voron`. |
 | `chamber_sensor` | Compact: the chamber temperature shown when ready (default `sensor.<prefix>_heater_chamber_temperature`). |
+| `first_lane` | Compact: the first MMU lane's number for "4 of 8 loaded", a whole number of 0 or more. Default 0 (Happy Hare); AFC numbers lanes from 1. Lanes are counted from it while their loaded sensor exists. |
+| `lane_entities` | Compact: the lanes' loaded sensor, when it isn't Happy Hare's `binary_sensor.{p}_mmu_entry_{n}` – e.g. `loaded: binary_sensor.{p}_lane{n}_prep` for AFC, `{p}` being the prefix and `{n}` the lane number (`{u}` is 0: this card has no unit). Only `loaded` is used; `humidity`, `temp` and `fan` are accepted (and checked) so the same block can be pasted from the [MMU lanes card](../mmu-lanes-card/README.md). |
 | `power_switch` | The printer's smart plug (`switch` or `input_boolean`). Without it there is no pill and the printer counts as powered. |
 | `power_sensor` | Live watts for the pill. |
 | `power_sensor_switch` | The plug the power sensor actually measures, when it is upstream of `power_switch` and feeds other things too (e.g. a power strip). The watts then show whenever this plug is on, even while the printer is off. Default: `power_switch`. Never switched by the card. |

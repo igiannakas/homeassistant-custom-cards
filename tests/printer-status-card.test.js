@@ -478,6 +478,74 @@ const cfg = {
     const css = [...document.querySelectorAll("printer-status-card")].map((c) => c.shadowRoot.querySelector("style").textContent)[0];
     if (!css || /\.stats \[data-e\][^{]*\{[^}]*border-radius/.test(css)) throw new Error("stat dividers must stay straight (no radius on the cells)");
   }
+
+  // Compact, ready: "Chamber 24° · 3 of 4 loaded" from Happy Hare's lane sensors, counted from 0 (unchanged default).
+  {
+    const hh = mount({ ...cfg, layout: "compact" }, states({
+      "sensor.voron_heater_chamber_temperature": { state: "24.2", attributes: {} },
+      ...Object.fromEntries(["on", "on", "off", "on"].map((v, n) => [`binary_sensor.voron_mmu_entry_${n}`, { state: v, attributes: {} }])),
+    }));
+    assert.strictEqual(txt(hh.shadowRoot.querySelector(".sc")), "Chamber 24° · 3 of 4 loaded");
+    hh.remove();
+  }
+  // Lane entities and first lane (1.9.0): the Snapmaker U1 runs AFC, which names its lanes
+  // binary_sensor.lava_lane1_prep … and numbers them from 1. The lanes card's whole block is accepted;
+  // only loaded is used here.
+  {
+    const AFC = {
+      loaded: "binary_sensor.{p}_lane{n}_prep",
+      humidity: "sensor.{p}_lane{n}_humidity",
+      temp: "sensor.{p}_lane{n}_temp",
+      fan: "sensor.{p}_emu_fan_lane{n}",
+    };
+    const lava = (over = {}) => ({
+      "sensor.lava_printer_state": { state: "ready", attributes: {} },
+      "sensor.lava_current_print_state": { state: "standby", attributes: {} },
+      "sensor.lava_printer_message": { state: "Printer is ready", attributes: {} },
+      "sensor.lava_cavity_temp": { state: "24", attributes: {} },
+      ...Object.fromEntries(["off", "on", "on", "on", "on"].map((v, i) => [`binary_sensor.lava_lane${i + 1}_prep`, { state: v, attributes: {} }])),
+      ...over,
+    });
+    const u1cfg = { name: "U1", prefix: "lava", layout: "compact", chamber_sensor: "sensor.lava_cavity_temp", first_lane: 1, lane_entities: AFC };
+    const u1 = mount(u1cfg, lava());
+    const ur = u1.shadowRoot;
+    assert.strictEqual(nm(ur), "U1 · Ready");
+    assert.strictEqual(txt(ur.querySelector(".sc")), "Chamber 24° · 4 of 5 loaded");
+    eq([...ur.querySelectorAll(".sc .p")].map((x) => x.textContent), ["Chamber 24°", "4 of 5 loaded"], "each part stays whole");
+    // Counting stops where the loaded sensors stop (a sixth lane's humidity alone doesn't count here).
+    u1.hass = hass(lava({ "sensor.lava_lane6_humidity": { state: "30", attributes: {} } }));
+    assert.strictEqual(txt(ur.querySelector(".sc")), "Chamber 24° · 4 of 5 loaded");
+    u1.hass = hass(lava({ "binary_sensor.lava_lane6_prep": { state: "on", attributes: {} } }));
+    assert.strictEqual(txt(ur.querySelector(".sc")), "Chamber 24° · 5 of 6 loaded");
+    u1.remove();
+    // Without first_lane the count starts at lane 0, which AFC doesn't have: no lanes part.
+    const from0 = mount({ ...u1cfg, first_lane: undefined }, lava());
+    assert.strictEqual(txt(from0.shadowRoot.querySelector(".sc")), "Chamber 24°");
+    from0.remove();
+    // Only loaded given: the same count.
+    const onlyLoaded = mount({ ...u1cfg, lane_entities: { loaded: AFC.loaded } }, lava());
+    assert.strictEqual(txt(onlyLoaded.shadowRoot.querySelector(".sc")), "Chamber 24° · 4 of 5 loaded");
+    onlyLoaded.remove();
+    // Validation: the same errors as the MMU lanes card.
+    const bad = (extra, re) => assert.throws(() => new Card().setConfig({ prefix: "lava", ...extra }), re);
+    bad({ first_lane: -1 }, /first_lane must be a whole number of 0 or more/);
+    bad({ first_lane: 0.5 }, /first_lane must be a whole number of 0 or more.*got 0\.5/);
+    bad({ lane_entities: "binary_sensor.{p}_lane{n}_prep" }, /lane_entities must be a map of loaded, humidity, temp and fan/);
+    bad({ lane_entities: [] }, /lane_entities must be a map/);
+    bad({ lane_entities: { ...AFC, x: "sensor.{p}_x{n}" } }, /lane_entities: unknown key "x" \(use loaded, humidity, temp, fan\)/);
+    bad({ lane_entities: { loaded: "lava_lane{n}_prep" } }, /lane_entities\.loaded: "lava_lane\{n\}_prep" is not an entity id template \(e\.g\. binary_sensor\.\{p\}_mmu_entry_\{n\}\)/);
+    bad({ lane_entities: { fan: null } }, /lane_entities\.fan: null is not an entity id template/);
+    for (const ok of [{ first_lane: 0 }, { lane_entities: {} }, { first_lane: null, lane_entities: null }]) new Card().setConfig({ prefix: "lava", ...ok });
+    // The editor offers both, among the compact options.
+    const form = Card.getConfigForm();
+    const flat = (list) => list.flatMap((x) => (x.schema ? flat(x.schema) : [x]));
+    const fields = Object.fromEntries(flat(form.schema).map((x) => [x.name, x]));
+    eq(fields.first_lane.selector, { number: { min: 0, step: 1, mode: "box" } });
+    eq(fields.lane_entities.selector, { object: {} });
+    assert(/^Compact: /.test(form.computeLabel(fields.first_lane)) && /^Compact: /.test(form.computeLabel(fields.lane_entities)));
+    const help = form.computeHelper(fields.lane_entities);
+    for (const bit of ["{p}", "{n}", "binary_sensor.{p}_mmu_entry_{n}", "pasted"]) assert(help.includes(bit), bit);
+  }
 console.log("printer-status-card: all tests passed");
   process.exit(0); // feed checks leave timers running
 })().catch((e) => {
